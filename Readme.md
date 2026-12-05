@@ -437,3 +437,9 @@ DockerfileはPython実行環境と音声/OCR用native依存関係を構成し、
 このリポジトリの`.github/workflows/deploy.yaml`はmain pushを処理する配置workflowです。文書だけの変更でも実行条件に該当し得るため、作業branchとworkflow条件を確認し、README確認と本番配置承認を分離します。
 
 **관련 소스 / 関連ソース:** [Workflow](.github/workflows/deploy.yaml)
+
+## 서버 이전 준비
+
+FastAPI AI 서버는 모델·번역·OCR을 담당합니다. 분리 서비스는 자기 작업 상태를 유지하고 AI의 내부 HTTP 계약을 이용합니다. 카메라와 웹툰 OCR의 동시 부하는 도쿄 검증에서 측정합니다. 공용 Qwen 합성 큐는 별도 TTS 서비스에서 운영합니다.
+
+[서비스 저장소와 공통 개발 문서](https://github.com/KrumiChan/CatPjt-TranslaCat-docs)
