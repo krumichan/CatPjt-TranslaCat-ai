@@ -22,12 +22,14 @@ from scripts.qa_campaign_be_api import Client, audio_metadata, utc_now
 from scripts.qa_campaign_integration import _write_json
 
 
+# QA 호출 기록에서 정상 HTTP 응답 본문을 꺼낸다. 상태가 200이 아니면 그 상태로 실행을 중단한다.
 def body(record: dict[str, Any]) -> Any:
     if record.get("httpStatus") != 200:
         raise RuntimeError("QA_HTTP_STATUS_" + str(record.get("httpStatus")))
     return record["response"]["body"]
 
 
+# 문제의 정답 근거와 지정한 합성 시나리오로 제출할 문자열을 만든다. 필수 근거가 비어 있으면 검증을 중단한다.
 def listening_answer(item: dict[str, Any], task: str, scenario: str) -> str:
     generated = item["generationMetadata"]
     if task == "COMPREHENSION":
@@ -46,6 +48,8 @@ def listening_answer(item: dict[str, Any], task: str, scenario: str) -> str:
     if task == "DICTATION":
         answer = item["sourceText"]
         return answer if scenario == "REFERENCE" else answer[: max(1, len(answer) // 2)]
+
+    # 해석과 요약은 생성 기록의 서로 다른 정답 기준을 사용한다. 기준이 있을 때만 정답 또는 부분 답안으로 조합한다.
     points = (
         generated["referenceMeanings"]
         if task == "INTERPRETATION"
@@ -56,18 +60,22 @@ def listening_answer(item: dict[str, Any], task: str, scenario: str) -> str:
     return " ".join(points if scenario == "REFERENCE" else points[:1])
 
 
+# 선택한 모든 하위 과제가 해당 시도에 한 번씩 있는지 확인하고 각 상태가 종료 상태인지 반환한다.
 def evaluation_terminal(attempt: dict[str, Any], selected_tasks: list[str]) -> bool:
     selected = [item for item in attempt["tasks"] if item["taskType"] in selected_tasks]
     if len(selected) != len(selected_tasks) or {item["taskType"] for item in selected} != set(
         selected_tasks
     ):
         raise ValueError("Selected task coverage missing from BE SessionView")
+
+    # 과제 범위를 먼저 대조해 일부 과제가 빠진 응답을 보고 완료로 판정하는 것을 막는다.
     return all(
         item["status"] in {"EVALUATED", "NOT_EVALUABLE", "EVALUATION_FAILED", "SKIPPED"}
         for item in selected
     )
 
 
+# 재개할 관측에서 이전 오류와 종료 시각을 이력으로 옮겨 현재 실행의 상태와 구분한다.
 def preserve_prior_outcome(report: dict[str, Any]) -> None:
     """Keep a failed observation distinct from the current resumed execution."""
     if report.get("errorType"):
@@ -81,6 +89,7 @@ def preserve_prior_outcome(report: dict[str, Any]) -> None:
         )
 
 
+# 접수 응답과 재조회 값이 같으면 참을 반환한다. 완료 시각만 저장 정밀도 차이 1마이크로초를 허용한다.
 def accepted_turn_unchanged(original: dict[str, Any], observed: dict[str, Any]) -> bool:
     """Process response uses Java nanos; persisted DATETIME(6) rounds to micros."""
     if {key: value for key, value in original.items() if key != "completedAt"} != {
@@ -89,6 +98,8 @@ def accepted_turn_unchanged(original: dict[str, Any], observed: dict[str, Any]) 
         return False
     if original.get("completedAt") == observed.get("completedAt"):
         return True
+
+    # 나머지 필드가 정확히 같을 때만 시각을 변환해 저장 정밀도 차이를 허용한다.
     try:
         delta = datetime.fromisoformat(original["completedAt"]) - datetime.fromisoformat(
             observed["completedAt"]
@@ -105,6 +116,7 @@ _LISTENING_DURATION_BOUNDS = {
 }
 
 
+# 지원 모드와 난이도를 확인한 뒤 작업 파일 이름에 쓸 사례 식별자를 반환한다. 부적합한 형식은 거절한다.
 def listening_case(mode: str, difficulty: str, case_id: str | None) -> str:
     if mode not in {"DICTATION", "COMPREHENSION", "SUMMARY"}:
         raise ValueError("Unsupported source-defined mode")
@@ -116,6 +128,8 @@ def listening_case(mode: str, difficulty: str, case_id: str | None) -> str:
     return identity
 
 
+# DB 스냅샷과 공개 응답을 비교해 사용할 준비 상태 문제 다섯 개를 슬롯 순서로 반환한다.
+# 세트 ID·모드·개수·음원 검증 상태가 불일치하면 입력을 변경하지 않고 오류를 전달한다.
 def canonical_listening_items(
     snapshot: dict[str, Any], published: dict[str, Any], mode: str, difficulty: str
 ) -> list[dict[str, Any]]:
@@ -132,6 +146,8 @@ def canonical_listening_items(
         or published["difficulty"] != difficulty
     ):
         raise ValueError("LISTENING_SET_DB_API_IDENTITY_MISMATCH")
+
+    # 두 응답의 세트 소유 범위가 먼저 맞아야 동일한 물리 행과 교체 이력을 대조할 수 있다.
     rows = snapshot["items"]
     if (
         snapshot["physicalItemCount"] != len(rows)
@@ -140,6 +156,8 @@ def canonical_listening_items(
         or published["targetItemCount"] != 5
     ):
         raise ValueError("LISTENING_PHYSICAL_OR_TARGET_COUNT_MISMATCH")
+
+    # 버전 중복을 검사하며 슬롯별 대표를 고른다. 준비 버전 뒤에 실패한 버전이 들어와도 공개 대상을 유지한다.
     selected: dict[int, dict[str, Any]] = {}
     identities: set[int] = set()
     versions: set[tuple[int, int]] = set()
@@ -163,6 +181,8 @@ def canonical_listening_items(
             selected[index] = item
     if set(selected) != set(range(1, 6)) or len(published["items"]) != 5:
         raise ValueError("LISTENING_ACTIVE_SLOT_COVERAGE_INVALID")
+
+    # DB의 대표를 고른 후 공개된 항목과 일치해야 제출 대상으로 사용할 수 있다.
     by_index = {item["itemIndex"]: item for item in published["items"]}
     if set(by_index) != set(selected):
         raise ValueError("LISTENING_PUBLISHED_SLOT_COVERAGE_INVALID")
@@ -183,6 +203,7 @@ def canonical_listening_items(
     return [selected[index] for index in range(1, 6)]
 
 
+# 저장한 다운로드 파일의 WAV 프레임·해시·길이를 검사하고 제공자 요구 범위와 일치한 실측 결과를 반환한다.
 def validate_listening_audio(
     item: dict[str, Any], audio: dict[str, Any], difficulty: str
 ) -> dict[str, Any]:
@@ -199,6 +220,8 @@ def validate_listening_audio(
             or len(source.readframes(source.getnframes())) != expected_bytes
         ):
             raise ValueError("LISTENING_REFERENCE_AUDIO_FRAMES_INVALID")
+
+    # 프레임이 완전한 것을 먼저 확인하고 동일 파일인지 해시와 DB 길이로 대조한다.
     if measured["sha256"] != audio["sha256"] or measured["sha256"] != item["audioChecksum"]:
         raise ValueError("LISTENING_REFERENCE_AUDIO_CHECKSUM_MISMATCH")
     seconds = measured["durationSeconds"]
@@ -208,6 +231,8 @@ def validate_listening_audio(
         or abs(seconds * 1000 - item["audioDurationMs"]) > 1
     ):
         raise ValueError("LISTENING_REFERENCE_AUDIO_DB_METADATA_MISMATCH")
+
+    # 파일 검증이 끝나면 고정된 난이도 정책 안에서 생성 요청의 유효 범위를 만들고 실측에 적용한다.
     demand = item["generationMetadata"].get("durationDemand") or {}
     minimum, maximum = demand.get("minSeconds"), demand.get("maxSeconds")
     lower, upper = _LISTENING_DURATION_BOUNDS[difficulty]
@@ -240,6 +265,8 @@ def validate_listening_audio(
     }
 
 
+# 격리 듣기 사례를 한 번 생성·관측·제출하고 보고서를 반환한다. 재개는 특정 미완료 체크포인트만 허용하며 새 생성을 요청하지 않는다.
+# 관측이 중단되면 원래 오류를 돌려주고 부분 기록을 저장한다.
 def listening(
     client: Client,
     mode: str,
@@ -265,6 +292,8 @@ def listening(
         "manualRetries": 0,
         "submittedDurationBasis": "Measured QA wall clock, NOT human learner effort",
     }
+
+    # 재개 대상의 사례 ID와 허용된 미완료 사유를 검증하고 이전 결과를 먼저 보존한다.
     if resume_existing:
         previous = json.loads(artifact.read_text(encoding="utf-8"))
         if any(
@@ -335,6 +364,8 @@ def listening(
             set_id = created["dailySetId"]
         report["dailySetId"] = set_id
         _write_json(artifact, report)
+
+        # 세트 ID를 보존한 뒤 같은 생성 상태만 관측한다. 실패했거나 항목이 부족해도 교체 이력은 기록한다.
         terminal = body(
             client.poll("listening-status", {"set_id": set_id}, max_polls=60, max_seconds=600)
         )
@@ -359,6 +390,8 @@ def listening(
         if terminal["status"] != "READY" or terminal["readyItemCount"] != 5:
             report["status"] = "GENERATION_NOT_FIVE_READY"
             return report
+
+        # 준비 상태가 보고되면 DB·공개 항목을 대조하고 그 결과로만 세션을 열거나 기존 세션을 읽는다.
         active = canonical_listening_items(snapshot, terminal, mode, difficulty)
         report["activePublishedItemIds"] = [item["itemId"] for item in active]
         report["dbApiPublishedItemsAgree"] = True
@@ -392,6 +425,8 @@ def listening(
                 )
             )
             attempt_id = current["attempt"]["attemptId"]
+
+            # 이전 체크포인트에 있는 제출을 먼저 재조회한다. 상태가 맞지 않으면 재제출 대신 오류를 보고한다.
             existing_row = next((row for row in report["items"] if row["itemId"] == item_id), None)
             if evaluation_terminal(current["attempt"], tasks):
                 if existing_row is None:
@@ -408,12 +443,15 @@ def listening(
                 ):
                     report["status"] = "EVALUATION_FAILED_NO_RETRY"
                     return report
+
                 _write_json(artifact, report)
                 continue
             if existing_row is not None:
                 raise ValueError(
                     "Existing nonterminal submission requires readback, not resubmission"
                 )
+
+            # 새 시도인 경우 음원과 증거를 저장하고 실측 범위를 통과한 뒤에만 답안을 제출한다.
             audio = client.call("listening-audio", identifiers={"item_id": item_id})
             if audio.get("httpStatus") != 200 or not audio.get("audio", {}).get("mimeMatches"):
                 raise RuntimeError("LISTENING_REFERENCE_AUDIO_MIME_OR_STRUCTURE_INVALID")
@@ -456,6 +494,8 @@ def listening(
                     },
                 )
             )
+
+            # 제출은 한 번만 보낸다. 이후에는 제한 횟수 안에서 같은 시도의 평가 상태를 조회한다.
             for _ in range(60):
                 session = body(
                     client.call("listening-session", identifiers={"session_id": session_id})
@@ -466,6 +506,7 @@ def listening(
                 if evaluation_terminal(current_attempt, tasks):
                     row.update(status=current_attempt["status"], evaluation=current_attempt)
                     break
+
                 time.sleep(5)
             else:
                 raise TimeoutError("LISTENING_EVALUATION_POLL_BOUND")
@@ -477,6 +518,8 @@ def listening(
             if any(task["status"] == "EVALUATION_FAILED" for task in row["evaluation"]["tasks"]):
                 report["status"] = "EVALUATION_FAILED_NO_RETRY"
                 return report
+
+        # 다섯 항목의 평가가 모두 끝난 후 완료를 호출해야 최종 결과에 부분 시도가 섞이지 않는다.
         report["completion"] = body(
             client.call(
                 "listening-complete",
@@ -500,6 +543,7 @@ def listening(
     return report
 
 
+# 성공한 WAV 응답의 메타데이터를 반환한다. 파일 검증을 요구하면 전체 프레임, 해시, 길이까지 대조한다.
 def _audio(record: dict[str, Any], *, verify_bytes: bool = False) -> dict[str, Any]:
     if (
         record.get("httpStatus") != 200
@@ -510,6 +554,8 @@ def _audio(record: dict[str, Any], *, verify_bytes: bool = False) -> dict[str, A
     audio = record["audio"]
     if not verify_bytes:
         return audio
+
+    # 파일 검증 모드에서는 기록값을 그대로 신뢰하지 않고 다운로드한 바이트를 직접 읽는다.
     raw = Path(audio["path"]).read_bytes()
     measured = audio_metadata(raw, audio["contentType"])
     if (
@@ -526,6 +572,8 @@ def _audio(record: dict[str, Any], *, verify_bytes: bool = False) -> dict[str, A
             or len(source.readframes(source.getnframes())) != expected_bytes
         ):
             raise ValueError("SPEAKING_DOWNLOADED_AUDIO_FRAMES_INVALID")
+
+    # PCM 프레임을 전부 읽을 수 있어도 저장값과 일치할 때만 검증 증빙 플래그를 붙인다.
     if any(
         measured[key] != audio[key]
         for key in ("durationSeconds", "frames", "sampleRate", "channels", "bytes")
@@ -534,6 +582,7 @@ def _audio(record: dict[str, Any], *, verify_bytes: bool = False) -> dict[str, A
     return {**audio, "fullWaveformDecoded": True, "recordedSha256Verified": True}
 
 
+# 고정된 V2 계약으로 BE의 정책·범위와 평가 축을 확인해 관측값을 반환한다. 노출하지 않는 지표 행은 만들어 내지 않는다.
 def speaking_evidence_v2(
     evaluation: dict[str, Any], mode: str, *, metrics_required: bool
 ) -> dict[str, Any]:
@@ -577,6 +626,8 @@ def speaking_evidence_v2(
     status = evaluation.get("status")
     if status not in {"EVALUATED", "INSUFFICIENT_EVIDENCE"} or (status == "EVALUATED" and not axes):
         raise ValueError("SPEAKING_EVALUATION_NOT_SUPPORTED_BY_POSITIVE_AXIS")
+
+    # 응답 수준의 축과 범위를 확인한 뒤 지표 필수 경로에서만 행을 대조해 미지원 음성 평가를 검출한다.
     verified_not_evaluable: list[str] = []
     if metrics_required:
         metrics = evaluation.get("metrics")
@@ -608,6 +659,7 @@ def speaking_evidence_v2(
     }
 
 
+# QA 원장의 예약 한도 아래 합성 발화를 한 번 요청하고 WAV 경로와 메타데이터를 반환한다. 실패해도 공급자 연결은 닫는다.
 async def _synthesize_learner(client: Client, mode: str, turn: int, text: str) -> dict[str, Any]:
     # The sole admitted client is wrapped before the first possible paid call.
     from app.ai.provider_factory import create_speech_synthesis_provider
@@ -618,6 +670,8 @@ async def _synthesize_learner(client: Client, mode: str, turn: int, text: str) -
     path = client.output / f"speaking-{mode.lower()}-learner-{turn}.wav"
     if path.exists():
         raise ValueError("Synthetic learner audio cannot be overwritten or regenerated")
+
+    # 파일 중복을 먼저 검사하고 예산 래퍼를 연결한 뒤에만 유료 합성을 시작한다.
     ledger = CampaignLedger(campaign / "budget-ledger.json", campaign.name)
     upstream = create_speech_synthesis_provider()
     provider = BudgetedOpenAISpeechProvider(upstream, ledger, phase="BE_SYNTHETIC_LEARNER")
@@ -625,6 +679,8 @@ async def _synthesize_learner(client: Client, mode: str, turn: int, text: str) -
         result = await provider.synthesize_speech(
             text=text, voice="marin", language="ja", speed="NORMAL"
         )
+
+        # 원래 발화를 보존한 채 형식과 MIME을 검사한다. 성공한 파일만 이후 턴의 입력으로 전달한다.
         path.write_bytes(result.audio_bytes)
         meta = audio_metadata(result.audio_bytes, result.content_type)
         if meta.get("format") != "WAV" or not meta["mimeMatches"]:
@@ -639,6 +695,8 @@ async def _synthesize_learner(client: Client, mode: str, turn: int, text: str) -
         await provider.shutdown()
 
 
+# 지정 말하기 모드의 합성 턴을 진행한다. 허용된 세션의 재개에서는 이미 제출한 턴을 재조회한다.
+# 음원·평가·중단 상태를 관측 파일에 기록하고 검증 실패 시 오류를 전달한다.
 def speaking(
     client: Client,
     mode: str,
@@ -667,9 +725,11 @@ def speaking(
         "durationPadding": False,
     }
 
+    # 전체 워크플로에 같은 파일 검증 모드를 적용해 다운로드 검사의 범위가 턴마다 바뀌지 않게 한다.
     def download_audio(record: dict[str, Any]) -> dict[str, Any]:
         return _audio(record, verify_bytes=verify_evidence_v2)
 
+    # 진단된 실패의 결과만 다시 읽을 수 있다. 기존 세션을 열기 전에 이전 파일과 평가 상태를 보존한다.
     if resume_existing:
         previous = json.loads(artifact.read_text(encoding="utf-8"))
         guard_observation_failed = (
@@ -732,6 +792,7 @@ def speaking(
                     )
                     if current["status"] not in {"PENDING", "EVALUATING"}:
                         break
+
                     time.sleep(5)
                 else:
                     raise TimeoutError("REPAIRED_EVALUATION_READBACK_BOUND")
@@ -766,6 +827,8 @@ def speaking(
                 client.call("speaking-opening-audio", identifiers={"session_id": session_id})
             )
             report["openingAudio"] = reference
+
+        # 세션 계보와 시작 음원이 정해진 뒤 모드별 고정 턴 목록을 실행한다.
         guide = opened.get("openingPromptGuide") or {}
         scenarios = (
             ["REFERENCE"] * 10
@@ -786,6 +849,8 @@ def speaking(
             existing = next(
                 (row for row in report["turns"] if row["turnIndex"] == turn_index), None
             )
+
+            # 체크포인트에 있는 턴은 제출하지 않는다. 서버 재조회에서 오디오와 인식 필드가 유지됐는지 먼저 검사한다.
             if existing is not None:
                 observed = body(
                     client.call(
@@ -813,6 +878,7 @@ def speaking(
                     ):
                         report["status"] = "AUTHORIZED_RETRY_DID_NOT_PRESERVE_STT_NO_FURTHER_RETRY"
                         return report
+
                     existing.update(
                         failureBeforeAuthorizedRetry=old, response=observed, status="READY"
                     )
@@ -856,6 +922,8 @@ def speaking(
                     guide = observed["promptGuide"]
                 existing["resumedReadbackOnly"] = True
                 continue
+
+            # 새 턴은 합성보다 먼저 기록한다. 낭독은 기준 음원을, 대화는 현재 안내에 맞춘 고정 발화를 사용한다.
             row: dict[str, Any] = {
                 "turnIndex": turn_index,
                 "problemIndex": problem,
@@ -879,6 +947,8 @@ def speaking(
                 learner = asyncio.run(_synthesize_learner(client, mode, turn_index, text))
             row.update(learnerAudio=learner, status="STARTED")
             _write_json(artifact, report)
+
+            # 업로드 승인은 발화 파일을 준비한 뒤 해당 턴과 시도에 한 번 발급받고, 파일 증빙에는 비공개 승인 값을 쓰지 않는다.
             grant = body(
                 client.call(
                     "speaking-upload-grant",
@@ -894,6 +964,8 @@ def speaking(
             row["turnId"] = grant["turnId"]
             _write_json(artifact, report)
             rerecord = False
+
+            # 지정한 첫 낭독 턴에서만 무음 실패를 확인한 뒤 같은 턴의 재녹음 승인을 받는다.
             if silence_rerecord_probe and turn_index == 1:
                 silence_path = client.output / "speaking-read-aloud-silence-probe.wav"
                 with wave.open(str(silence_path), "wb") as output:
@@ -934,6 +1006,7 @@ def speaking(
                 ):
                     report["status"] = "SILENCE_REJECTION_NOT_AS_EXPECTED"
                     return report
+
                 probe["storedAudioBeforeRerecord"] = download_audio(
                     client.call(
                         "speaking-user-audio",
@@ -968,6 +1041,8 @@ def speaking(
             if result["status"] != "READY":
                 report["status"] = "TURN_FAILED_NO_RETRY"
                 return report
+
+            # 서버가 받은 턴을 READY로 확인한 뒤 저장 음원을 재조회해 제출한 데이터와 연결한다.
             row["userAudioReadback"] = download_audio(
                 client.call(
                     "speaking-user-audio",
@@ -990,6 +1065,8 @@ def speaking(
                 row["assistantAudio"] = reference
             if result.get("promptGuide"):
                 guide = result["promptGuide"]
+
+            # 낭독은 한 문제의 두 번째 시도까지 처리한 뒤 평가를 요청한다. 이후에는 같은 문제의 상태만 조회한다.
             if problem and attempt == 2:
                 body(
                     client.call(
@@ -1014,6 +1091,7 @@ def speaking(
                     }:
                         report["problemEvaluations"].append(evaluated)
                         break
+
                     time.sleep(5)
                 else:
                     raise TimeoutError("READ_ALOUD_EVALUATION_POLL_BOUND")
@@ -1029,6 +1107,8 @@ def speaking(
                 json.dumps({"mode": mode, "turnIndex": turn_index, "status": row["status"]}),
                 flush=True,
             )
+
+        # 모든 턴을 저장한 뒤 대화 모드만 세션 완료를 요청하고, 모드에 공통인 최종 평가 상태를 조회한다.
         detail = body(client.call("speaking-session", identifiers={"session_id": session_id}))
         report["preCompletionDetail"] = detail
         if mode != "READ_ALOUD":
@@ -1073,6 +1153,7 @@ def speaking(
                 if mode != "READ_ALOUD" and not report["requiredRealAudioDurationMet"]:
                     report["status"] = "INSUFFICIENT_REAL_AUDIO_DURATION_NO_PADDING"
                 return report
+
             time.sleep(5)
         raise TimeoutError("SPEAKING_EVALUATION_POLL_BOUND")
     except BaseException as error:
@@ -1086,6 +1167,7 @@ def speaking(
         _write_json(artifact, report)
 
 
+# 로컬 듣기 보고서를 모아 작업별 상태를 집계한다. 예전 오류를 옮기려면 대응하는 실패 체크포인트가 있어야 한다.
 def reconcile_listening_observations(client: Client) -> dict[str, Any]:
     """Artifact-only reconciliation; no HTTP, SQL, model call, or result relabeling."""
     summaries = []
@@ -1111,6 +1193,8 @@ def reconcile_listening_observations(client: Client) -> dict[str, Any]:
             )
             report.pop("errorType")
             _write_json(artifact, report)
+
+        # 이전 오류를 이력에 연결한 보고서에서 선택된 과제의 실제 상태만 집계한다.
         counts: dict[str, int] = {}
         for row in report["items"]:
             for task in row.get("evaluation", {}).get("tasks", []):
@@ -1128,6 +1212,7 @@ def reconcile_listening_observations(client: Client) -> dict[str, Any]:
     return {"modes": summaries}
 
 
+# 지정한 격리 QA 관측이나 로컬 보고서 집계를 실행하고 요약을 출력한다. 실제 API 경로는 명시한 실행 선택이 필요하다.
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["listening", "speaking", "reconcile-listening"])
@@ -1151,6 +1236,8 @@ def main() -> None:
     if args.run_label is not None and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", args.run_label):
         raise ValueError("Invalid QA run label")
     output_directory = args.directory / "be-api-runs" / args.run_label if args.run_label else None
+
+    # 보고서 집계를 API 실행과 분리한다. 생성·제출 동작은 실행 선언이 확인된 뒤에만 분기한다.
     if args.action == "reconcile-listening":
         print(
             json.dumps(

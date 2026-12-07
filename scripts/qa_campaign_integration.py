@@ -52,6 +52,7 @@ QA_LOGBACK = """<?xml version="1.0" encoding="UTF-8"?>
 """
 
 
+# 고정된 Docker 실행 파일에 인수와 선택 환경을 전달하고 표준 출력을 반환한다. 명령 실패는 출력 없이 RuntimeError로 전달한다.
 def _docker(*args: str, environment: dict[str, str] | None = None) -> str:
     result = subprocess.run(
         [str(DOCKER), *args],
@@ -67,12 +68,14 @@ def _docker(*args: str, environment: dict[str, str] | None = None) -> str:
     return result.stdout.strip()
 
 
+# 캠페인 이름이 자원 이름 형식에 맞으면 그대로 반환하고, 범위를 벗어나면 ValueError를 던진다.
 def _campaign(value: str) -> str:
     if not re.fullmatch(r"[a-z][a-z0-9-]{2,39}", value):
         raise ValueError("campaign must be 3..40 lowercase letters/digits/hyphens")
     return value
 
 
+# 캠페인 이름을 검증한 뒤 네트워크·컨테이너·볼륨·DB 이름을 계산한다. 실제 자원을 만들지는 않는다.
 def resource_names(campaign: str) -> dict[str, str]:
     prefix = f"{OWNER}-{_campaign(campaign)}"
     return {
@@ -85,6 +88,7 @@ def resource_names(campaign: str) -> dict[str, str]:
     }
 
 
+# 루프백 QA 포트에 바인딩할 수 있는지 이름별로 반환한다. 소켓은 각 검사 직후 닫으며 포트를 예약하지 않는다.
 def _ports_free() -> dict[str, bool]:
     result = {}
     for name, port in PORTS.items():
@@ -98,6 +102,7 @@ def _ports_free() -> dict[str, bool]:
     return result
 
 
+# 호스트의 MySQL·Redis 공개 포트를 접속 기한 내 확인한다. 결과는 프로토콜이나 DB 권한 검사와 별개다.
 def _published_ports_ready() -> dict[str, bool]:
     result = {}
     for kind in ("mysql", "redis"):
@@ -109,9 +114,12 @@ def _published_ports_ready() -> dict[str, bool]:
     return result
 
 
+# 활성 Docker 연결이 허용한 로컬 Windows 파이프인지 검사한다. 외부 호스트 설정이나 다른 엔드포인트는 거절한다.
 def _verify_local_docker() -> None:
     if os.environ.get("DOCKER_HOST"):
         raise ValueError("DOCKER_HOST override is forbidden for isolated host QA")
+
+    # 환경 변수에서 주소 재지정을 거절한 뒤 활성 컨텍스트의 실제 엔드포인트를 검사한다.
     context = _docker("context", "show")
     endpoint = _docker("context", "inspect", context, "--format", "{{.Endpoints.docker.Host}}")
     if endpoint not in {
@@ -121,9 +129,12 @@ def _verify_local_docker() -> None:
         raise ValueError("Docker daemon is not a verified local Windows named pipe")
 
 
+# 로컬 Docker에서 캠페인 자원 이름 충돌, 캐시 이미지 식별자와 QA 포트를 조회해 준비 보고서를 반환한다.
 def preflight(campaign: str) -> dict[str, Any]:
     _verify_local_docker()
     names = resource_names(campaign)
+
+    # 로컬 데몬과 캠페인 이름이 확인된 뒤 종류별 기존 자원을 읽어 신규 자원 이름과 비교한다.
     existing = {
         "containers": set(_docker("ps", "-a", "--format", "{{.Names}}").splitlines()),
         "volumes": set(_docker("volume", "ls", "--format", "{{.Name}}").splitlines()),
@@ -134,6 +145,8 @@ def preflight(campaign: str) -> dict[str, Any]:
         for key, name in names.items()
         if key != "database" and name in set().union(*existing.values())
     ]
+
+    # 준비 단계에서 살펴본 이미지 ID를 저장해야 시작 전 같은 이미지를 다시 확인할 수 있다.
     images: dict[str, Any] = {}
     for name, reference in IMAGE_REFS.items():
         identity = json.loads(
@@ -165,14 +178,14 @@ def preflight(campaign: str) -> dict[str, Any]:
     }
 
 
+# 대상과 같은 디렉터리에 JSON을 완성해 원자 교체한다. 공유 충돌 재시도가 모두 실패하면 예외를 호출자에게 전달한다.
 def _write_json(path: Path, value: Any) -> None:
     descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}-", dir=path.parent)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as output:
             output.write(json.dumps(value, ensure_ascii=False, indent=2) + "\n")
-        # Windows scanners/readers may briefly hold this diagnostic file open.
-        # Retain the new complete snapshot and retry only sharing/access races;
-        # never replace the artifact with a partially written JSON document.
+
+        # Windows에서 읽기·검사 프로세스가 파일을 잠시 잡을 수 있다. 완성된 임시본을 유지한 채 파일 교체만 재시도한다.
         for attempt in range(4):
             try:
                 os.replace(temporary, path)
@@ -185,6 +198,7 @@ def _write_json(path: Path, value: Any) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
+# 절대 QA 경로와 계산한 자원 이름으로 BE 설정 문서를 만든다. 비공개 값은 실행 시 해석할 환경 변수 자리표시자로 둔다.
 def be_properties(directory: Path, names: dict[str, str]) -> str:
     # Load this with classpath:/application.properties + this exact file, profile qa.
     # Never activate local/prod, whose storage/data source values are not QA-safe.
@@ -239,6 +253,7 @@ def be_properties(directory: Path, names: dict[str, str]) -> str:
     return "\n".join(f"{key}={value}" for key, value in properties.items()) + "\n"
 
 
+# 충돌 없는 캠페인의 비공개 디렉터리와 설정을 새로 만들고 준비 보고서를 반환한다. 기존 경로는 재사용할 수 없다.
 def prepare(directory: Path, campaign: str) -> dict[str, Any]:
     report = preflight(campaign)
     if not report["readyForFreshInfrastructure"]:
@@ -257,6 +272,8 @@ def prepare(directory: Path, campaign: str) -> dict[str, Any]:
             raise RuntimeError("Private artifact ACL setup failed; no secrets written")
     else:
         directory.chmod(0o700)
+
+    # 경로와 접근 권한을 먼저 검증해야 이후 생성하는 비공개 값이 제한된 디렉터리에만 기록된다.
     secret_values = {
         "QA_DB_PASSWORD": secrets.token_urlsafe(32),
         "QA_DB_ROOT_PASSWORD": secrets.token_urlsafe(32),
@@ -267,6 +284,8 @@ def prepare(directory: Path, campaign: str) -> dict[str, Any]:
     _write_json(secrets_file, secret_values)
     if os.name != "nt":
         secrets_file.chmod(0o600)
+
+    # 설정 파일까지 저장한 뒤에만 시작 단계가 읽을 준비 완료 매니페스트를 기록한다.
     (directory / "application-qa.properties").write_text(
         be_properties(directory, report["names"]),
         encoding="utf-8",
@@ -277,12 +296,15 @@ def prepare(directory: Path, campaign: str) -> dict[str, Any]:
     return report
 
 
+# 검증된 준비 디렉터리로 로컬 QA 네트워크·볼륨·컨테이너를 만들고 매니페스트를 반환한다. 오류 시 생성에 성공한 자원은 기록에 남는다.
 def start_infrastructure(directory: Path) -> dict[str, Any]:
     directory = directory.resolve()
     manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
     campaign = _campaign(manifest["campaign"])
     if manifest.get("owner") != OWNER or manifest.get("status") != "PREPARED":
         raise ValueError("Only an unstarted owned QA manifest may create infrastructure")
+
+    # 준비 이후 이름·포트·이미지가 바뀔 수 있어 비공개 설정을 읽거나 자원을 만들기 전에 다시 확인한다.
     current = preflight(campaign)
     if not current["readyForFreshInfrastructure"]:
         raise ValueError("QA resource or port collision; start refused")
@@ -294,6 +316,8 @@ def start_infrastructure(directory: Path) -> dict[str, Any]:
     secret_values = json.loads((directory / "secrets.private.json").read_text(encoding="utf-8"))
     labels = ["--label", f"qa.owner={OWNER}", "--label", f"qa.campaign={campaign}"]
     created = manifest["createdResources"]
+
+    # 네트워크와 볼륨을 먼저 만들고 성공마다 기록한다. 뒤에서 컨테이너가 실패해도 앞선 자원을 식별할 수 있다.
     try:
         network_id = _docker("network", "create", "--internal", *labels, names["network"])
         created.append({"type": "network", "name": names["network"], "id": network_id})
@@ -302,6 +326,8 @@ def start_infrastructure(directory: Path) -> dict[str, Any]:
             _docker("volume", "create", *labels, names[resource])
             created.append({"type": "volume", "name": names[resource]})
             _write_json(directory / "manifest.json", manifest)
+
+        # 준비된 네트워크와 볼륨을 붙이고 호스트 루프백으로만 공개한다.
         for kind, internal_port, mount in (
             ("mysql", 3306, "/var/lib/mysql"),
             ("redis", 6379, "/data"),
@@ -353,6 +379,7 @@ def start_infrastructure(directory: Path) -> dict[str, Any]:
     return manifest
 
 
+# 저장된 소유 기록과 현재 로컬 컨테이너의 ID·라벨·포트가 일치할 때만 매니페스트를 반환한다.
 def _owned_manifest(directory: Path) -> dict[str, Any]:
     _verify_local_docker()
     manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
@@ -362,6 +389,8 @@ def _owned_manifest(directory: Path) -> dict[str, Any]:
         raise ValueError("Not an owned QA manifest")
     if manifest.get("ports") != PORTS:
         raise ValueError("QA port manifest changed")
+
+    # 파일의 이름과 포트가 맞아도 같은 이름의 다른 컨테이너가 있을 수 있어 현재 Docker 식별자를 확인한다.
     for kind in ("mysql", "redis"):
         name = manifest["names"][f"{kind}Container"]
         runtime = json.loads(
@@ -386,6 +415,7 @@ def _owned_manifest(directory: Path) -> dict[str, Any]:
     return manifest
 
 
+# 소유한 QA DB·Redis의 내부 응답과 호스트 포트 준비 상태를 확인해 매니페스트를 갱신한다. 내부 서비스 검사 실패는 호출자에게 전달한다.
 def check_infrastructure(directory: Path) -> dict[str, Any]:
     directory = directory.resolve()
     manifest = _owned_manifest(directory)
@@ -412,6 +442,8 @@ def check_infrastructure(directory: Path) -> dict[str, Any]:
     redis = _docker("exec", manifest["names"]["redisContainer"], "redis-cli", "ping")
     if redis != "PONG":
         raise ValueError("QA Redis readiness failed")
+
+    # 내부 서비스 응답을 검증한 뒤 호스트 포트도 따로 확인한다. BE 실행은 호스트 쪽 결과를 사용한다.
     manifest["infraHealth"] = {
         "mysqlDatabase": selected_database,
         "mysqlVersion": version,
@@ -430,6 +462,7 @@ def check_infrastructure(directory: Path) -> dict[str, Any]:
     return manifest
 
 
+# 소유한 QA 컨테이너를 호스트용 새 브리지에 연결하고 설정을 검증한다. 이름 충돌이나 기존 연결 기록이 있으면 시작을 거절한다.
 def attach_host_network(directory: Path) -> dict[str, Any]:
     """Allow host-published QA ports without enabling outbound masquerading."""
     directory = directory.resolve()
@@ -453,6 +486,8 @@ def attach_host_network(directory: Path) -> dict[str, Any]:
         f"qa.campaign={manifest['campaign']}",
         name,
     )
+
+    # 브리지 생성을 먼저 기록한 뒤 연결한 컨테이너를 갱신해 중간 실패 시 진행을 추적한다.
     manifest["hostNetwork"] = {
         "name": name,
         "id": identity,
@@ -465,6 +500,8 @@ def attach_host_network(directory: Path) -> dict[str, Any]:
         _docker("network", "connect", name, container)
         manifest["hostNetwork"]["connectedContainers"].append(container)
         _write_json(directory / "manifest.json", manifest)
+
+    # 연결을 마치면 실행 중인 브리지의 실제 옵션과 호스트 포트 연결 여부를 다시 검사한다.
     options = json.loads(_docker("network", "inspect", name, "--format", "{{json .Options}}"))
     if options.get("com.docker.network.bridge.enable_ip_masquerade") != "false":
         raise ValueError("QA host network unexpectedly enables outbound masquerading")
@@ -474,6 +511,7 @@ def attach_host_network(directory: Path) -> dict[str, Any]:
     return manifest
 
 
+# 소유 QA 환경과 BE JAR를 검증해 지정 Java로 시작하고 PID를 기록한다. 반환은 기동 요청을 뜻하며 건강 상태는 별도로 확인한다.
 def start_be(directory: Path, be_repository: Path, java: Path) -> dict[str, Any]:
     directory = directory.resolve()
     manifest = check_infrastructure(directory)
@@ -500,6 +538,8 @@ def start_be(directory: Path, be_repository: Path, java: Path) -> dict[str, Any]
         ):
             raise ValueError("Recorded BE process still exists; refusing duplicate launch")
         manifest.setdefault("bePreviousStarts", []).append(previous)
+
+    # 인프라와 기존 프로세스를 확인한 뒤 설정 원본과 JAR 개수를 검사해 승인된 경로에서만 실행한다.
     if (directory / "application-qa.properties").read_text(encoding="utf-8") != be_properties(
         directory, manifest["names"]
     ):
@@ -543,6 +583,8 @@ def start_be(directory: Path, be_repository: Path, java: Path) -> dict[str, Any]
         "--spring.config.location=classpath:/application.properties,"
         f"file:{(directory / 'application-qa.properties').as_posix()}",
     ]
+
+    # 자식 환경과 인수가 완성되면 임시 기록에 표준 출력을 분리한다. PID를 받은 후 매니페스트를 저장한다.
     with (
         (directory / "be.stdout.log").open("ab") as output,
         (directory / "be.stderr.log").open("ab") as error,
@@ -566,6 +608,7 @@ def start_be(directory: Path, be_repository: Path, java: Path) -> dict[str, Any]
     return manifest
 
 
+# 실행 중인 BE가 없을 때 소유 QA 설정 파일만 재생성하고 캠페인과 갱신 상태를 반환한다.
 def refresh_qa_config(directory: Path) -> dict[str, Any]:
     """Refresh only this tool's owned QA config, never source/local/prod files."""
     directory = directory.resolve()
@@ -579,6 +622,7 @@ def refresh_qa_config(directory: Path) -> dict[str, Any]:
     return {"status": "OWNED_QA_CONFIG_REFRESHED", "campaign": manifest["campaign"]}
 
 
+# FE 개발 환경의 OAuth 식별자를 QA 비공개 파일에 병합한다. 실패 시 로더 출력을 가리고 성공 시 진단에는 해시만 기록한다.
 def configure_qa_google(directory: Path, fe_repository: Path, node: Path) -> dict[str, Any]:
     """Copy only the normal FE OAuth audience to private QA env, never credentials/stdout.
 
@@ -606,6 +650,8 @@ def configure_qa_google(directory: Path, fe_repository: Path, node: Path) -> dic
     )
     if result.returncode:
         raise ValueError("FE OAuth audience resolution failed; output suppressed")
+
+    # 로더 성공만으로 저장할 수 없다. 형식까지 확인해 비공개 파일에는 검증된 식별자만 넣는다.
     try:
         client_id = json.loads(result.stdout).get("clientId")
     except (ValueError, AttributeError):
@@ -630,10 +676,12 @@ def configure_qa_google(directory: Path, fe_repository: Path, node: Path) -> dic
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    # HTTP 이동 응답을 즉시 거부해 최초에 확인한 루프백 주소와 경로 밖으로 나가지 않게 한다.
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         raise ValueError("Redirect outside the exact QA API target is forbidden")
 
 
+# 허용된 QA 루프백 경로에 선택한 JSON을 보내고 HTTP 상태와 객체 응답을 반환한다. 프록시와 리다이렉트는 사용하지 않는다.
 def _qa_request(path: str, payload: dict[str, str] | None = None) -> tuple[int, dict[str, Any]]:
     if path not in {"/api/v1/health", "/api/v1/auth/register", "/api/v1/auth/login"}:
         raise ValueError("Bootstrap may not trigger learning generation or arbitrary API endpoints")
@@ -648,6 +696,8 @@ def _qa_request(path: str, payload: dict[str, str] | None = None) -> tuple[int, 
         response = opener.open(request, timeout=20)
     except urllib.error.HTTPError as error:
         response = error
+
+    # HTTP 오류 응답도 닫기 전에 상태와 본문을 읽어 호출자의 판정에 맡긴다.
     with response:
         body = response.read()
         try:
@@ -657,6 +707,7 @@ def _qa_request(path: str, payload: dict[str, str] | None = None) -> tuple[int, 
         return response.code, parsed if isinstance(parsed, dict) else {}
 
 
+# 소유한 QA BE에 합성 계정을 한 번 등록·로그인하고 상태를 저장한다. 토큰이 있으면 비공개 파일에만 기록한다.
 def check_auth(directory: Path) -> dict[str, Any]:
     directory = directory.resolve()
     manifest = _owned_manifest(directory)
@@ -668,6 +719,8 @@ def check_auth(directory: Path) -> dict[str, Any]:
     health, _ = _qa_request("/api/v1/health")
     if health != 200:
         raise ValueError("QA BE not healthy")
+
+    # 기존 기록과 건강 상태를 확인한 뒤 합성 사용자 정보를 먼저 저장해야 등록 이후의 진단에서 재사용할 수 있다.
     secret_file = directory / "secrets.private.json"
     private = json.loads(secret_file.read_text(encoding="utf-8"))
     private["QA_APP_EMAIL"] = f"qa-{manifest['campaign']}@example.invalid"
@@ -688,6 +741,8 @@ def check_auth(directory: Path) -> dict[str, Any]:
             "password": private["QA_APP_PASSWORD"],
         },
     )
+
+    # 등록과 로그인 응답을 받은 뒤 토큰 저장을 비공개로 처리하고 공개 진단에는 수신 여부만 적는다.
     login_body = logged_in.get("body") or {}
     token = login_body.get("accessToken") if isinstance(login_body, dict) else None
     if isinstance(token, str):
@@ -710,6 +765,7 @@ def check_auth(directory: Path) -> dict[str, Any]:
     return report
 
 
+# BE JAR의 BCrypt 구현으로 합성 비밀번호를 처리하고 예상 형식의 해시를 반환한다. 임시 경로는 새로 만들어야 한다.
 def _bcrypt_fixture_hash(directory: Path, boot_jar: Path, java: Path, password: str) -> str:
     """Use the built app's BCrypt implementation; never expose a credential in argv."""
     fixture_dir = directory / "auth-fixture"
@@ -752,6 +808,8 @@ def _bcrypt_fixture_hash(directory: Path, boot_jar: Path, java: Path, password: 
             "LOCALAPPDATA",
         }
     }
+
+    # 해당 JAR의 라이브러리와 단순한 자식 환경을 준비한 뒤 비밀번호는 표준 입력으로만 전달한다.
     result = subprocess.run(
         [str(java), "--class-path", str(dependency), str(source)],
         input=password,
@@ -767,6 +825,7 @@ def _bcrypt_fixture_hash(directory: Path, boot_jar: Path, java: Path, password: 
     return encoded
 
 
+# 호출자가 소유를 확인한 QA DB에 SQL을 입력하고 결과를 반환한다. 명령 실패 시 SQL과 출력은 오류에 포함하지 않는다.
 def _qa_mysql_query(manifest: dict[str, Any], private: dict[str, str], sql: str) -> str:
     environment = os.environ.copy()
     environment["MYSQL_PWD"] = private["QA_DB_PASSWORD"]
@@ -796,6 +855,7 @@ def _qa_mysql_query(manifest: dict[str, Any], private: dict[str, str], sql: str)
     return result.stdout.strip()
 
 
+# 실패 기록과 정확히 일치하는 이 캠페인의 합성 계정 한 건에만 QA 복구를 시도한다. 최종 상태와 로그인 결과를 기록한다.
 def seed_qa_auth_fixture(directory: Path, java: Path) -> dict[str, Any]:
     """Explicit repair of this run's synthetic QA fixture, not an auth production fix."""
     directory = directory.resolve()
@@ -813,6 +873,8 @@ def seed_qa_auth_fixture(directory: Path, java: Path) -> dict[str, Any]:
         or original.get("accessTokenReceived") is not False
     ):
         raise ValueError("No exact failed synthetic registration is eligible for fixture seed")
+
+    # 가입 성공과 토큰 미수신 기록을 확인한 뒤 비공개 입력의 합성 계정 조건과 실제 DB 대상을 검증한다.
     private_path = directory / "secrets.private.json"
     private = json.loads(private_path.read_text(encoding="utf-8"))
     if private["QA_APP_EMAIL"] != f"qa-{manifest['campaign']}@example.invalid":
@@ -839,6 +901,8 @@ def seed_qa_auth_fixture(directory: Path, java: Path) -> dict[str, Any]:
             "Only exact newly registered synthetic user; normal auth login remains required"
         ),
     }
+
+    # 일회 작업의 시작을 저장하고, 갱신에는 조회 때와 같은 조건을 사용해 중간 데이터 변경을 검출한다.
     _write_json(artifact, report)
     encoded_hex = encoded.encode("utf-8").hex()
     updated = _qa_mysql_query(
@@ -851,6 +915,8 @@ def seed_qa_auth_fixture(directory: Path, java: Path) -> dict[str, Any]:
     )
     if updated != "1":
         raise ValueError("QA fixture seed did not affect exactly one expected row")
+
+    # 한 행의 변경이 확인된 뒤에만 기본 로그인으로 결과를 검증한다. 중간 실패 시 상태가 남는다.
     report["status"] = "FIXTURE_UPDATED_LOGIN_PENDING"
     _write_json(artifact, report)
     login_status, body = _qa_request(
@@ -871,6 +937,7 @@ def seed_qa_auth_fixture(directory: Path, java: Path) -> dict[str, Any]:
     return report
 
 
+# 명령줄에서 선택한 QA 작업 한 가지를 실행하고 보고서를 JSON으로 표준 출력에 쓴다.
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -901,6 +968,8 @@ def main() -> None:
     )
     parser.add_argument("--node", type=Path, default=Path("C:/nvm4w/nodejs/node.exe"))
     args = parser.parse_args()
+
+    # 읽기 전용 준비 조회를 구분하고 나머지 동작에는 명시된 작업 디렉터리를 요구한다.
     if args.action == "preflight":
         report = preflight(args.campaign)
     else:

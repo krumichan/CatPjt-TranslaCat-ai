@@ -18,6 +18,7 @@ RECORDS = [
 ]
 
 
+# 합성 요청의 기록을 하나씩 재생해 정상 데이터와 실패 유형·재시도 표시가 당시 응답과 일치하는지 확인한다.
 @pytest.mark.parametrize("record", RECORDS, ids=[f"fixture-{i + 1}" for i in range(len(RECORDS))])
 def test_replay_preserves_saved_result_or_provider_failure(record):
     # 준비: 재생 요청과 기대값은 별도 저장된 합성 Provider 결과를 사용한다.
@@ -39,6 +40,7 @@ def test_replay_preserves_saved_result_or_provider_failure(record):
         assert actual.data == expected["data"]
 
 
+# 메시지·응답 스키마·모델 설정 등의 변경으로 기록과 계약이 달라지면 재생 후보를 찾지 못하는지 확인한다.
 @pytest.mark.parametrize(
     "field",
     [
@@ -58,6 +60,8 @@ def test_replay_rejects_unrecorded_contract_changes(field):
     request = copy.deepcopy(
         next(row["request"] for row in RECORDS if "errorType" not in row["result"])
     )
+
+    # 먼저 유효한 요청을 복제한 뒤 대상 필드만 바꿔 실패가 다른 입력 차이로 발생하지 않게 한다.
     if field == "messages":
         request[field] = [
             *request[field],
@@ -79,6 +83,7 @@ def test_replay_rejects_unrecorded_contract_changes(field):
     assert execute_replay(request) is None
 
 
+# 동일 계약의 남은 시간이 달라져도 원래 합성 결과가 재생되는지 검증한다.
 def test_replay_only_ignores_remaining_deadline_for_same_contract():
     # 준비: 같은 계약의 현재 남은 시간은 매 실행마다 달라질 수 있다.
     row = next(record for record in RECORDS if "errorType" not in record["result"])

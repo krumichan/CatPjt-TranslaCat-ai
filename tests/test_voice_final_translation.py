@@ -28,13 +28,17 @@ def completed_result(**overrides: object) -> StructuredGenerationResult:
     return StructuredGenerationResult(**(values | overrides))
 
 
+# 실제 번역 어댑터가 확정 원문과 이전 발화를 전달하고 읽기 생성 없이 번역 한 필드만 반환하는지 확인한다.
 @pytest.mark.asyncio
 async def test_real_adapter_keeps_final_text_and_context_without_reading_generation(
     monkeypatch,
 ) -> None:
     # 준비: 실제 서비스와 OpenAI 응답 처리를 통과시키고 외부 송신만 가짜로 대체한다.
     response = SimpleNamespace(
-        status="completed", incomplete_details=None, output=[], model="test-luna",
+        status="completed",
+        incomplete_details=None,
+        output=[],
+        model="test-luna",
         output_text=json.dumps({"translatedText": "회의는 9시에 시작하지 않습니다."}),
         usage=SimpleNamespace(input_tokens=45, output_tokens=14),
     )
@@ -48,7 +52,9 @@ async def test_real_adapter_keeps_final_text_and_context_without_reading_generat
 
     # 실행
     result = await service.translate(
-        source_text=source, source_language="ja", target_language="ko",
+        source_text=source,
+        source_language="ja",
+        target_language="ko",
         previous_source_text="明日の会議についてです。",
     )
 
@@ -71,6 +77,7 @@ async def test_real_adapter_keeps_final_text_and_context_without_reading_generat
     assert not result.translation_skipped
 
 
+# 미완료·스키마 위반·HTML 응답을 확정 결과로 공개하지 않고 한 번 실행한 뒤 비재시도 오류로 분류하는지 확인한다.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("overrides", [
     {"status": "incomplete", "incomplete_reason": "max_output_tokens"},
@@ -98,11 +105,13 @@ async def test_unfinished_or_invalid_final_translation_is_not_published(override
     call.assert_awaited_once()
 
 
+# 확정 번역이 기한을 넘기면 진행 중 호출을 취소하고 미확정 값을 최종 응답으로 내보내지 않는지 확인한다.
 @pytest.mark.asyncio
 async def test_slow_final_translation_stays_bounded_and_does_not_use_partial_as_final() -> None:
     # 준비: 취소되는 요청은 확정 번역으로 반환하지 않는다.
     cancelled = asyncio.Event()
 
+    # 공급자 대역이 완료보다 오래 걸리는 경우를 만들고, 취소 시 finally가 실행됐는지를 이벤트로 기록한다.
     async def slow_call(**kwargs):
         del kwargs
         try:
@@ -114,7 +123,8 @@ async def test_slow_final_translation_stays_bounded_and_does_not_use_partial_as_
     call = AsyncMock(side_effect=slow_call)
     service = VoiceTranslationService(
         OpenAIVoiceFinalTranslationProvider(SimpleNamespace(call_with_metadata=call)),
-        timeout_seconds=0.02, total_timeout_seconds=0.02,
+        timeout_seconds=0.02,
+        total_timeout_seconds=0.02,
     )
 
     # 실행 / 검증: 출력 축소가 전체 기한이나 취소 소유권을 변경하지 않는다.
@@ -125,6 +135,7 @@ async def test_slow_final_translation_stays_bounded_and_does_not_use_partial_as_
     call.assert_awaited_once()
 
 
+# 출발 언어와 도착 언어가 같으면 원문을 건드리지 않고 공급자 호출을 생략하는지 검증한다.
 @pytest.mark.asyncio
 async def test_same_language_keeps_original_without_provider_cost() -> None:
     # 준비
@@ -135,7 +146,9 @@ async def test_same_language_keeps_original_without_provider_cost() -> None:
 
     # 실행
     result = await service.translate(
-        source_text="승인하지 않습니다.", source_language="ko", target_language="ko",
+        source_text="승인하지 않습니다.",
+        source_language="ko",
+        target_language="ko",
     )
 
     # 검증
