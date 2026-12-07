@@ -60,6 +60,7 @@ def test_explicit_japanese_era_dates_respect_calendar_boundaries(printed, expect
     assert normalize_date(printed) == expected
 
 
+# 원문 연호를 정규화할 수 있는 영수증은 추가 판독 없이 날짜를 확정하고 입력은 수정하지 않는지 검증한다.
 def test_hospital_printed_date_is_normalized_before_recovery():
     # 준비: 실제 실패 응답처럼 ISO 필드는 비어 있고 원문 연호 날짜는 읽혀 있다.
     raw = candidate(source_date="令和8年10月13日", transaction_date=None)
@@ -84,6 +85,7 @@ def test_invalid_era_source_does_not_fall_back_to_invented_iso_date():
     assert validated(raw).transaction_date is None
 
 
+# 합계가 맞아도 세전 소계가 포인트로 분류되면 결제 금액을 확정하지 않는지 확인한다.
 def test_tax_subtotal_misclassified_as_points_cannot_produce_book_amount():
     # 준비: 합계는 맞지만 세전 금액과 세금을 결제 배분으로 만든 실패를 재현한다.
     raw = candidate(payment_breakdown=[
@@ -150,6 +152,7 @@ def test_real_point_redemption_and_duplicate_card_remain_5020():
     assert validated(raw).book_amount == Decimal("5020")
 
 
+# 사용자가 결제 근거를 바로잡으면 현재 입력으로 검증 상태와 장부 금액을 다시 산정하는지 확인한다.
 def test_user_corrected_allocation_revalidates_without_sticky_warning():
     # 준비: 원본을 확인한 사용자가 포인트 오분류를 실제 카드 지급액으로 고쳤다.
     raw = candidate(warnings=["PAYMENT_EVIDENCE_CONFLICT"], payment_breakdown=[
@@ -163,6 +166,7 @@ def test_user_corrected_allocation_revalidates_without_sticky_warning():
     assert "PAYMENT_EVIDENCE_CONFLICT" not in item.warnings
 
 
+# 모델이 순서를 지정했어도 날짜의 월·일을 판별할 근거가 없으면 금융 항목 재판독 대상으로 남는지 확인한다.
 def test_ambiguous_source_date_still_needs_financial_recovery():
     # 준비: 근거 없이 지정된 MDY를 이용해 재판독을 건너뛰면 안 된다.
     raw = candidate(transaction_date=None, source_date="03/04/2026", date_order="MDY")
@@ -172,6 +176,7 @@ def test_ambiguous_source_date_still_needs_financial_recovery():
     assert plan is not None and plan.financial_needed
 
 
+# 정상·연호·결제 모순 입력을 한 번의 이미지모델 호출로 처리하고, 추가 OCR 없이 각 상태를 반환하는지 검사한다.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["era", "conflicting_payment", "normal"])
 async def test_fast_path_does_not_add_provider_or_ocr_calls(monkeypatch, case):
@@ -185,24 +190,34 @@ async def test_fast_path_does_not_add_provider_or_ocr_calls(monkeypatch, case):
             {"payment_type": "LOYALTY_POINTS", "amount": "1080", "evidence": "税抜 1080"},
             {"payment_type": "CREDIT_CARD", "amount": "108", "evidence": "card 108"},
         ]
+
+    # 각 사례에서 받을 모델 응답을 고정하고 OCR 대역은 호출되는 즉시 실패하게 한다.
     provider = AsyncMock(spec=TextGenerationProvider)
     provider.call_with_image.return_value = {"receipts": [raw]}
     ocr = OCRService()
     ocr.extract_document = AsyncMock(side_effect=AssertionError("OCR must not run"))
     buffer = io.BytesIO()
     Image.new("RGB", (480, 640), "white").save(buffer, format="JPEG")
-    upload = UploadFile(filename="synthetic.jpg", file=io.BytesIO(buffer.getvalue()),
-                        headers=Headers({"content-type": "image/jpeg"}))
+    upload = UploadFile(
+        filename="synthetic.jpg",
+        file=io.BytesIO(buffer.getvalue()),
+        headers=Headers({"content-type": "image/jpeg"})
+    )
 
     # 실행
     response = await ReceiptAnalysisService(ocr, provider).analyze(
-        upload, ReceiptAnalysisOptions(analysis_mode=ReceiptAnalysisMode.VISION_ONLY,
-                                       category_candidates=["Food"]),
+        upload,
+        ReceiptAnalysisOptions(
+            analysis_mode=ReceiptAnalysisMode.VISION_ONLY,
+            category_candidates=["Food"]
+        ),
     )
 
     # 검증: 정상/변환 가능 날짜/결제 모순 모두 추가 호출 없이 결과 또는 검토 상태를 반환한다.
     provider.call_with_image.assert_awaited_once()
     ocr.extract_document.assert_not_awaited()
+
+    # 호출 수를 먼저 확인한 뒤 각 신호가 날짜, 검토 대기 또는 확정 금액으로 구분되는지 본다.
     if case == "era":
         assert response.receipts[0].transaction_date.isoformat() == "2026-10-13"
     elif case == "conflicting_payment":

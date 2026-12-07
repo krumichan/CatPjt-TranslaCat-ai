@@ -43,10 +43,12 @@ class RecordingProvider:
     budget_exhausted_reason: str | None = None
     checkpoint: Callable[[], None] | None = None
 
+    # 상태 저장 콜백이 있으면 호출해 현재 시험의 관측 기록을 반영한다.
     def _checkpoint(self) -> None:
         if self.checkpoint is not None:
             self.checkpoint()
 
+    # 기존 중단 사유와 호출 횟수·토큰·경과 시간을 검사한다. 한도에 닿으면 중단 사유를 보관하고 예외를 전달한다.
     def _check_before_call(self) -> None:
         if self.budget_exhausted_reason is not None:
             raise QaBudgetExceeded(self.budget_exhausted_reason)
@@ -63,6 +65,7 @@ class RecordingProvider:
             self.budget_exhausted_reason = "wall-clock cap reached"
             raise QaBudgetExceeded(self.budget_exhausted_reason)
 
+    # 한도 확인 뒤 호출의 시작 이력을 만들고 반환한다. 입력은 인터페이스로 받되 현재 기록에 원문을 넣지 않는다.
     def _start_call(self, type_name: str, data: str) -> dict[str, Any]:
         self._check_before_call()
         record: dict[str, Any] = {
@@ -84,9 +87,11 @@ class RecordingProvider:
         self._checkpoint()
         return record
 
+    # 해당 호출의 단조 시계 경과 시간을 밀리초로 환산해 기록한다.
     def _finish_timing(self, record: dict[str, Any], started: float) -> None:
         record["latencyMs"] = round((time.perf_counter() - started) * 1000, 3)
 
+    # 완료한 호출의 사용량을 포함해 상한을 다시 확인한다. 넘었다면 이 호출에 사유를 기록한 뒤 다음 시작을 막는다.
     def _check_after_call(self, record: dict[str, Any]) -> None:
         reason = None
         if sum(item["inputTokens"] for item in self.calls) > self.caps.input_tokens:
@@ -97,6 +102,7 @@ class RecordingProvider:
             reason = "wall-clock cap exceeded during the last completed call"
         if reason is None:
             return
+
         self.budget_exhausted_reason = reason
         record["budgetExceededAfterCompletion"] = reason
         raise QaBudgetExceeded(reason)
@@ -109,6 +115,7 @@ class RecordingProvider:
     ) -> Any:
         return (await self.call_with_metadata(type_name, data, schema)).data
 
+    # 시작을 기록한 뒤 텍스트 제공자를 한 번 부른다. 원래 반환값을 유지하고 사용량이나 안전한 실패 정보만 기록한다.
     async def call_with_metadata(
         self,
         type_name: str,
@@ -135,12 +142,15 @@ class RecordingProvider:
                 "outputTokens": int(getattr(result, "output_tokens", 0) or 0),
             }
         )
+
+        # 응답의 실제 사용량이 반영된 뒤 후속 호출의 한도를 다시 확인하고 저장한다.
         try:
             self._check_after_call(record)
         finally:
             self._checkpoint()
         return result
 
+    # 전체·호출 기한 중 짧은 쪽에서 작업을 실행하고 종료 원인을 기록한다. 종료 시 지연을 항상 산출한다.
     async def _invoke(self, record: dict[str, Any], operation: Callable[[], Awaitable[Any]]) -> Any:
         started = time.perf_counter()
         remaining = max(0.0, self.caps.seconds - (started - self.started_at))
@@ -152,6 +162,8 @@ class RecordingProvider:
             self._finish_timing(record, started)
             self._checkpoint()
             raise QaOverallTimeout(self.budget_exhausted_reason)
+
+        # 체크포인트에 걸린 시간을 뺀 뒤 이번 호출의 기한 유형을 먼저 선택해 나중에 원인을 구분할 수 있게 한다.
         overall_limited = remaining <= self.caps.call_seconds
         limit = min(remaining, self.caps.call_seconds)
         deadline = asyncio.timeout(limit)
@@ -168,6 +180,8 @@ class RecordingProvider:
             if task is not None and task.cancelling() > initial_cancellations:
                 raise asyncio.CancelledError
             return result
+
+        # 동일한 예외 타입이라도 QA 타이머가 실제 발동했는지를 먼저 확인해 공급자 자체 정책과 분리한다.
         except TimeoutError as exc:
             record["status"] = "FAILED"
             if not deadline.expired():
@@ -200,6 +214,7 @@ class RecordingProvider:
             if record["status"] != "STARTED":
                 self._checkpoint()
 
+    # 이미지 제공자 호출도 공통 기한과 횟수로 기록한다. 원본 인수를 그대로 전달하고 응답 본문은 보관하지 않는다.
     async def call_with_image(self, *args: Any, **kwargs: Any) -> Any:
         type_name = str(kwargs.get("type_name", args[0] if args else "IMAGE_CALL"))
         prompt = str(kwargs.get("prompt", args[1] if len(args) > 1 else ""))
@@ -213,6 +228,7 @@ class RecordingProvider:
         return result
 
 
+# 시도 기록으로 성공·실패·취소·작업별 건수와 관측 사용량을 집계해 반환한다.
 def _call_summary(calls: list[dict[str, Any]]) -> dict[str, Any]:
     # 원문을 제외한 호출 상태·토큰·시간만 합쳐 기존 QA 보고서를 만든다.
     return {

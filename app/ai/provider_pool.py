@@ -38,12 +38,15 @@ class _ProviderSlot:
     def load(self) -> float:
         return self.active_calls / self.max_concurrency
 
+    # 슬롯에 설정한 냉각 시간과 공급자 응답을 비교한다. 이미 남아 있는 냉각 기한은 앞당기지 않는다.
     def activate_cooldown(self, retry_after_seconds: float | None = None) -> None:
         duration = self.cooldown_seconds
         if retry_after_seconds is not None:
             duration = max(duration, min(max(0.0, retry_after_seconds), 300.0))
         if duration <= 0:
             return
+
+        # 단조 시계의 절대 기한을 갱신해 여러 실패가 기존 냉각 시간을 줄이지 않게 한다.
         self.cooldown_until = max(
             self.cooldown_until,
             time.monotonic() + duration,
@@ -65,6 +68,7 @@ class AiProviderPool:
     def __init__(self) -> None:
         self._slots: list[_ProviderSlot] = []
 
+    # 이름을 정규화해 등록하며 같은 이름과 잘못된 동시 실행 한도는 등록 전에 거절한다.
     def dock(
         self,
         *,
@@ -103,6 +107,7 @@ class AiProviderPool:
             if shutdown is not None:
                 await shutdown()
 
+    # 모델 이름을 제공하는 첫 등록 슬롯에 작업 종류를 전달한다. 그런 기능을 가진 슬롯이 없으면 unknown을 돌려준다.
     def model_name_for(self, type_name: str) -> str:
         slot = self._first_capable_slot("model_name_for")
         if slot is None:
@@ -193,6 +198,7 @@ class AiProviderPool:
             previous_source_text=previous_source_text,
         )
 
+    # 기능을 제공하는 준비된 슬롯에서 결과를 받는다. 일시 장애만 다른 후보에 넘기고 호출 취소는 전파한다.
     async def _invoke(self, method_name: str, **kwargs: Any) -> Any:
         candidates = self._candidate_slots(method_name)
         if not candidates:
@@ -207,11 +213,13 @@ class AiProviderPool:
         if not candidates:
             raise AiProviderPoolUnavailableError(f"No ready AI provider supports {method_name}")
 
+        # 후보 목록을 만든 후 대기 중 상태가 바뀔 수 있으므로 제한기를 얻은 뒤 다시 준비 상태를 검사한다.
         last_transient_error: Exception | None = None
         for slot in candidates:
             async with slot.semaphore:
                 if not slot.ready or slot.cooling_down:
                     continue
+
                 slot.active_calls += 1
                 try:
                     method: Callable[..., Awaitable[Any]] = getattr(
@@ -222,9 +230,11 @@ class AiProviderPool:
                 except Exception as exc:
                     if not self._is_transient_provider_error(exc):
                         raise
+                    # 실패한 공급자만 냉각하고 다음 후보를 시도한다. 모두 실패하면 실제 일시 오류를 보존한다.
                     slot.activate_cooldown(self._retry_after_seconds(exc))
                     last_transient_error = exc
                 finally:
+                    # 반환·예외·취소가 모두 부하 계산에서 빠져 다음 호출이 실제 동시 사용량을 보게 한다.
                     slot.active_calls = max(0, slot.active_calls - 1)
 
         if last_transient_error is not None:
@@ -251,6 +261,7 @@ class AiProviderPool:
                 return slot
         return None
 
+    # 같은 기능으로 다시 열릴 수 있는 슬롯 중 가장 짧은 대기만 반환한다. 지원 슬롯이 없으면 대기하지 않는다.
     def _cooldown_wait_seconds(self, method_name: str) -> float | None:
         now = time.monotonic()
         waits = [
@@ -262,6 +273,7 @@ class AiProviderPool:
         ]
         return min(waits) if waits else None
 
+    # 공급자가 반환한 재시도 헤더에서 초를 찾는다. 밀리초 헤더가 있으면 먼저 검사하고 읽을 수 없는 값은 None으로 둔다.
     @staticmethod
     def _retry_after_seconds(exc: Exception) -> float | None:
         response = getattr(exc, "response", None)
@@ -276,6 +288,7 @@ class AiProviderPool:
             if retry_after_ms is not None:
                 value = float(str(retry_after_ms).strip()) / 1000.0
                 return value if value > 0 else None
+
             retry_after = headers.get("retry-after")
             if retry_after is not None:
                 value = float(str(retry_after).strip())
@@ -284,14 +297,18 @@ class AiProviderPool:
             return None
         return None
 
+    # 다른 공급자에 넘겨도 되는 일시 오류인지 판단한다. 제공자가 명시적으로 재시도를 금지한 경우를 우선한다.
     @staticmethod
     def _is_transient_provider_error(exc: Exception) -> bool:
         # A provider may explicitly mark refusal/token-limit output as nonretryable.
         # Do not silently retry that operation on another docked provider.
         if getattr(exc, "retryable", None) is False:
             return False
+
+        # 거절 표현을 먼저 판정한 뒤에만 상태 코드와 예외 유형으로 연결·시간 초과를 분류한다.
         status_code = getattr(exc, "status_code", None)
         if status_code in {408, 409, 429, 500, 502, 503, 504}:
             return True
+
         name = type(exc).__name__.lower()
         return "timeout" in name or "connection" in name

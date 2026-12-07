@@ -55,6 +55,7 @@ class ReadingClient(Protocol):
     def practice_snapshot(self, set_id: int) -> dict[str, Any]: ...
 
 
+# 성공한 읽기 API 응답에서 객체 본문을 꺼낸다. HTTP 상태나 응답 형태가 다르면 관측을 중단한다.
 def _body(record: dict[str, Any]) -> dict[str, Any]:
     if record.get("httpStatus") != 200:
         raise ValueError("READING_QA_HTTP_STATUS_" + str(record.get("httpStatus")))
@@ -64,12 +65,14 @@ def _body(record: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+# 필드 순서를 고정한 JSON의 SHA-256을 만들어 같은 내용의 관측을 비교한다.
 def _digest(value: Any) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True).encode("utf-8")
     ).hexdigest()
 
 
+# 해당 세트의 DB 고정본을 읽어 모드·난이도·학습일·선택 어휘를 요청과 대조하고 원본과 요약을 반환한다.
 def _snapshot(
     client: ReadingClient, set_id: int, case: ReadingCase, learning_date: str
 ) -> dict[str, Any]:
@@ -82,7 +85,7 @@ def _snapshot(
         or request["mode"] != case.mode
         or request["questionCount"] != 5
         or request["complexityBand"] != case.band
-        # Internal AI DTO uses generationDate; public PracticeSet uses learningDate.
+        # 같은 날짜를 대조하되 DB의 생성 요청과 공개 응답은 각각의 필드 이름으로 읽는다.
         or request["generationDate"] != learning_date
         or case.keyword not in request.get("selectedKeywords", [])
     ):
@@ -90,6 +93,7 @@ def _snapshot(
     return {"summary": summary, "snapshot": snapshot}
 
 
+# 공개 세트의 점진 상태를 관측해 문제·지문의 식별 지문과 어휘 공개 상태를 반환한다. 앞서 기록한 내용이 바뀌면 오류를 전달한다.
 def _observe(
     view: dict[str, Any],
     case: ReadingCase,
@@ -105,6 +109,8 @@ def _observe(
         or view["complexityBand"] != case.band
     ):
         raise ValueError("READING_QA_SET_IDENTITY_MISMATCH")
+
+    # 공개 세트의 ID와 난이도가 맞을 때만 문제 수와 이전에 수락한 문제를 대조한다.
     questions = view["questions"]
     orders = [question["order"] for question in questions]
     if orders != list(range(1, len(questions) + 1)) or len(questions) > 5:
@@ -140,6 +146,8 @@ def _observe(
         if order in question_identity and question_identity[order] != fingerprint:
             raise ValueError("READING_QA_ACCEPTED_QUESTION_CHANGED")
         question_identity[order] = fingerprint
+
+    # 문제와 지문 정체성을 확인한 뒤 지문별 답안이 모두 제출됐는지에 따라 어휘 공개를 검증한다.
     for passage_id, expected in PASSAGE_ORDERS.items():
         related = [question for question in questions if question["passageId"] == passage_id]
         completed = [question["order"] for question in related if question["answered"]] == list(
@@ -170,6 +178,7 @@ def _observe(
     }
 
 
+# 허용한 읽기 사례를 시작하거나 같은 미응답 세트의 진단을 이어 간다. 제한된 조회로 생성 완료를 확인하고 문제당 최초 답안을 한 번만 보낸다.
 def reading(
     client: ReadingClient,
     case: ReadingCase,
@@ -211,6 +220,8 @@ def reading(
         "observations": [],
         "answers": [],
     }
+
+    # 정확한 사유로 중단된 같은 사례만 재개한다. 처음 기록을 보존한 뒤 새 관측 상태에 연결한다.
     if _resume_set_id is not None:
         if type(_resume_set_id) is not int or _resume_set_id <= 0 or not artifact.exists():
             raise ValueError("Existing positive set ID and preserved failed artifact required")
@@ -250,6 +261,8 @@ def reading(
         expected_learning_date = expected_learning_date or previous.get(
             "expectedFixtureLearningDate"
         )
+
+    # 실제 HTTP 전에 시작 이력을 남긴다. 새 사례만 생성을 요청하고 재개는 기존 세트의 미응답 상태부터 확인한다.
     identities: dict[int, str] = {}
     passages: dict[str, str] = {}
     _write_json(artifact, report)
@@ -273,6 +286,8 @@ def reading(
         report["expectedFixtureLearningDate"] = expected_learning_date
         if expected_learning_date is not None and learning_date != expected_learning_date:
             raise ValueError("READING_QA_LEARNING_DATE_FIXTURE_MISMATCH")
+
+        # 최초 응답의 학습일과 DB 요청을 맞춘 뒤 지문·문제가 누적되는지 제한된 조회로 확인한다.
         first = _snapshot(client, set_id, case, learning_date)
         report["initialDatabaseSnapshot"] = first["summary"]
         request_hash = _digest(first["snapshot"]["generationRequestSnapshot"])
@@ -283,6 +298,7 @@ def reading(
             _write_json(artifact, report)
             if view["generationStatus"] in {"READY", "FAILED", "PARTIAL"}:
                 break
+
             remaining = max_seconds - (clock() - begin)
             if index == max_polls or remaining < interval_seconds + 1:
                 raise TimeoutError("READING_QA_GENERATION_POLL_BOUND")
@@ -304,6 +320,8 @@ def reading(
                 "summary"
             ]
             return report
+
+        # 준비 상태가 된 후에도 공개 다섯 문제와 DB 행이 맞고 이전 제출이 없어야 답안을 보낼 수 있다.
         ready = _snapshot(client, set_id, case, learning_date)
         stored = ready["snapshot"]["persistedQuestions"]
         if (
@@ -331,6 +349,8 @@ def reading(
             latest = _body(client.call("reading-status", identifiers={"set_id": set_id}))
             report["observations"].append(_observe(latest, case, set_id, identities, passages))
             _write_json(artifact, report)
+
+        # 모든 답안 관측 뒤 원래 문제와 요청 지문을 다시 대조해 완료 과정에서 내용이 바뀌지 않았는지 확인한다.
         final = _snapshot(client, set_id, case, learning_date)
         report["finalDatabaseSnapshot"] = final["summary"]
         if (
@@ -361,6 +381,7 @@ def reading(
     return report
 
 
+# 진단한 날짜 키 오류로 중단된 사례를 명시적으로 한 번 재개한다. 기존 미응답 세트 ID와 같은 읽기 제한을 사용한다.
 def resume_reading(
     client: ReadingClient,
     case: ReadingCase,

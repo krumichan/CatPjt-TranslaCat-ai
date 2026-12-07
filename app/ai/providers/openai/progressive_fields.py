@@ -10,6 +10,7 @@ class ProgressiveFieldError(ValueError):
 
 
 class ProgressiveFields:
+    # 순서가 고정된 필드 목록과 최대 버퍼를 받는다. 빈 목록이나 중복 키는 파서를 시작하기 전에 거부한다.
     def __init__(
         self, expected_keys: list[str], max_chars: int = 1_500_000, *, recover_holes: bool = False
     ):
@@ -28,6 +29,7 @@ class ProgressiveFields:
         self.salvage: list[tuple[str, str]] = []
         self.decoder = json.JSONDecoder()
 
+    # 텍스트 조각을 이어 붙이고 값과 구분자까지 확정한 필드만 반환한다. 형식 오류 전에 확정한 필드는 별도로 회수할 수 있다.
     def feed(self, delta: str) -> list[tuple[str, str]]:
         self.salvage = []
         self.buffer += delta
@@ -40,6 +42,8 @@ class ProgressiveFields:
                 if not self._take("{"):
                     break
                 self.state = "key"
+
+            # 키는 미리 받은 순서와 대조한다. 복구 모드에서만 이미 알려진 키의 누락을 기록하고 뒤의 키로 건너뛴다.
             elif self.state == "key":
                 if (
                     self.recover_holes
@@ -70,6 +74,8 @@ class ProgressiveFields:
                 if not self._take(":"):
                     break
                 self.state = "value"
+
+            # 문자열만 읽은 시점에는 아직 다음 문자가 구분자인지 모르므로 결과를 보류한다.
             elif self.state == "value":
                 parsed = self._string()
                 if parsed is None:
@@ -79,6 +85,8 @@ class ProgressiveFields:
                     raise ProgressiveFieldError("PROGRESSIVE_VALUE_BLANK")
                 self.pending = (self.expected_keys[self.index], value)
                 self.state = "delimiter"
+
+            # 구분자까지 확인한 값만 확정한다. 같은 조각의 뒷부분에서 오류가 나도 여기까지의 확정 결과는 회수할 수 있다.
             elif self.state == "delimiter":
                 self._space()
                 if self.position >= len(self.buffer):
@@ -131,6 +139,7 @@ class ProgressiveFields:
         while self.position < len(self.buffer) and self.buffer[self.position] in " \t\r\n":
             self.position += 1
 
+    # 현재 위치의 지정 구분자만 소비한다. 조각이 아직 없으면 False, 다른 문자가 도착했으면 형식 오류다.
     def _take(self, char: str) -> bool:
         if self.position >= len(self.buffer):
             return False
@@ -139,6 +148,7 @@ class ProgressiveFields:
         self.position += 1
         return True
 
+    # 현재 위치의 JSON 문자열과 읽은 끝 위치를 반환한다. 현재 조각에서 디코딩할 수 없으면 다음 입력을 기다린다.
     def _string(self) -> tuple[str, int] | None:
         if self.position >= len(self.buffer):
             return None
