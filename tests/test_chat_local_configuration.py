@@ -16,6 +16,7 @@ SPEC.loader.exec_module(launcher)
 KEY = "local-contract-only-chat-credential-0001"
 
 
+# 개발 환경 변수를 제거한 뒤 테스트용 설정과 인증 파일을 새로 만든다. 종료하면 원래 환경을 복구한다.
 @pytest.fixture
 def inputs(tmp_path, monkeypatch):
     # 준비: 실제 개발 파일을 읽지 않는 합성 공급원을 만든다.
@@ -37,6 +38,8 @@ def inputs(tmp_path, monkeypatch):
     ):
         monkeypatch.setenv(name, "")
         monkeypatch.delenv(name)
+
+    # 환경의 다른 값을 정리한 뒤 합성 파일을 만들어 우연히 호스트의 설정을 읽는 경우를 구분한다.
     environment = tmp_path / "selected.env"
     environment.write_text(
         "SERVER_API_KEY=distinct-global-test-key\nOPENAI_API_KEY=synthetic-provider-key\nOCR_WARM_UP=true\n",
@@ -47,6 +50,7 @@ def inputs(tmp_path, monkeypatch):
     return environment, secret
 
 
+# 전용 인증 키와 선택한 설정 경로를 적용하고 준비 과정에서 두 입력 파일에 쓰지 않는지 확인한다.
 def test_prepare_reuses_single_key_and_preserves_source_files(inputs, monkeypatch):
     # 준비
     environment, secret = inputs
@@ -65,6 +69,7 @@ def test_prepare_reuses_single_key_and_preserves_source_files(inputs, monkeypatc
     assert result["chatApiKey"] == "APPLIED"
 
 
+# 레거시 모드에서 기존 공통 로컬 키를 사용하고 별도 CHAT 키를 설정하거나 원본을 갱신하지 않는지 확인한다.
 def test_legacy_mode_reuses_shared_global_key_without_rotating_source(inputs):
     # 준비: LL/BE/CHAT이 공유하는 로컬 키를 명시한다.
     environment, secret = inputs
@@ -81,6 +86,7 @@ def test_legacy_mode_reuses_shared_global_key_without_rotating_source(inputs):
     assert (environment.read_bytes(), secret.read_bytes()) == before
 
 
+# 선택 파일의 공통 키와 요구 키가 다르면 실행 설정을 거절하고 환경을 수정하지 않는지 확인한다.
 def test_legacy_mode_rejects_conflicting_global_key_without_mutation(inputs):
     # 준비
     environment, secret = inputs
@@ -94,6 +100,7 @@ def test_legacy_mode_rejects_conflicting_global_key_without_mutation(inputs):
     assert dict(os.environ) == before
 
 
+# 별도 파일에서 공급자 키만 재사용하고 결합 실행의 공통 키·인증 모드는 선택한 QA 값을 사용하는지 확인한다.
 def test_live_provider_credentials_are_reused_without_importing_original_server_key(inputs):
     # 준비: provider 원본 파일과 결합 실행 설정은 다른 서버간 키를 가진다.
     environment, secret = inputs
@@ -124,6 +131,7 @@ def test_live_provider_credentials_are_reused_without_importing_original_server_
     assert (environment.read_bytes(), provider_source.read_bytes(), secret.read_bytes()) == before
 
 
+# 공급자 원본이 충돌하거나 지원하지 않는 파일 선언 또는 누락을 포함하면 자식 환경 준비를 시작하기 전에 거절하는지 확인한다.
 @pytest.mark.parametrize(
     "source",
     [
@@ -155,6 +163,7 @@ def test_live_provider_source_conflicts_or_missing_values_fail_before_mutation(i
     assert "different-local-provider-key" not in str(failure.value)
 
 
+# 상속된 환경의 인증·경로·공급자 키가 선택한 파일과 충돌하면 값을 노출하거나 환경을 바꾸지 않도록 검사한다.
 @pytest.mark.parametrize(
     "name,value",
     [
@@ -183,6 +192,7 @@ def test_conflicting_environment_is_rejected_without_mutation(inputs, monkeypatc
     assert KEY not in str(failure.value)
 
 
+# 잘못된 설정 파일은 인증 초기화 이전에 거절하고 두 파일과 프로세스 환경의 스냅샷을 보존하는지 검사한다.
 @pytest.mark.parametrize(
     "content",
     [
@@ -210,6 +220,7 @@ def test_conflicting_or_malformed_file_is_rejected(inputs, content):
     assert (environment.read_bytes(), secret.read_bytes(), dict(os.environ)) == before
 
 
+# 빈 값, 잘못된 길이·인코딩·공백을 포함한 키 파일에서 오류가 나도 환경에 일부만 반영되지 않는지 확인한다.
 @pytest.mark.parametrize(
     "content",
     [
@@ -236,6 +247,7 @@ def test_malformed_secret_file_is_rejected(inputs, content):
     assert dict(os.environ) == before
 
 
+# 검증 전용 자식 프로세스가 지정 설정으로 실제 Settings를 읽고 비공개 값을 출력하지 않으며 부모 환경을 보존하는지 확인한다.
 def test_validate_only_binds_actual_settings_and_keeps_parent_environment(inputs):
     # 준비: root의 .env가 아닌 명시한 임의 파일명을 사용한다.
     environment, secret = inputs
@@ -272,6 +284,7 @@ def test_validate_only_binds_actual_settings_and_keeps_parent_environment(inputs
     assert dict(os.environ) == before
 
 
+# 시간 제한에 잘못된 합성 값을 지정하면 자식이 오류 코드로 종료하되 두 출력에 값이나 키를 남기지 않는지 확인한다.
 def test_invalid_settings_input_does_not_leak_its_value(inputs):
     # 준비
     environment, secret = inputs
@@ -304,6 +317,7 @@ def test_invalid_settings_input_does_not_leak_its_value(inputs):
     assert KEY not in result.stdout + result.stderr
 
 
+# 합성 HTTP 테스트가 부모 설정 경로를 상속하면 앱과 제공자를 불러오기 전에 거절하는지 확인한다.
 def test_synthetic_http_fixture_rejects_inherited_personal_settings_file(inputs):
     # 준비: 테스트 fixture에는 명시한 개인 파일도 허용하지 않는다.
     environment, _ = inputs
@@ -328,6 +342,7 @@ def test_synthetic_http_fixture_rejects_inherited_personal_settings_file(inputs)
     assert KEY not in result.stdout + result.stderr
 
 
+# 지정 파일에서 읽은 인증의 허용·거부 범위를 ASGI 요청으로 확인한다. 실제 제공자의 실행은 모의 객체로 대체한다.
 def test_selected_settings_file_drives_http_authentication_without_provider(inputs, monkeypatch):
     # 준비: 실제 Settings와 HTTP middleware를 잇고 Provider port만 합성 대역으로 둔다.
     from unittest.mock import patch
@@ -349,16 +364,20 @@ def test_selected_settings_file_drives_http_authentication_without_provider(inpu
     )
     with patch("app.core.config_logger.setup_logging"):
         from app import main as application
-    monkeypatch.setattr(application, "settings", configuration)
+    from app.api import authentication
+
+    monkeypatch.setattr(authentication, "settings", configuration)
     calls = []
 
     class ModelFixture:
+        # 인증을 통과한 실행을 기록하고 외부 호출 없이 정해진 번역 결과를 돌려준다.
         async def execute_explicit(self, **kwargs):
             calls.append("synthetic-model")
             return StructuredGenerationResult(
                 data="synthetic translation", provider="fake", model="synthetic"
             )
 
+    # 앱 설정을 구성한 뒤 제공자 대역을 등록한다. 검증 종료 시 복구할 기존 매핑을 먼저 보관한다.
     original = application.app.dependency_overrides.copy()
     application.app.dependency_overrides[get_model_execution_provider] = ModelFixture
     try:
@@ -400,12 +419,15 @@ def test_selected_settings_file_drives_http_authentication_without_provider(inpu
             401,
         )
         assert calls == ["synthetic-model", "synthetic-model"]
+
+    # 실패한 단언이 있어도 테스트 클라이언트를 닫고 다른 테스트를 위해 주입 상태를 복구한다.
     finally:
         client.close()
         application.app.dependency_overrides.clear()
         application.app.dependency_overrides.update(original)
 
 
+# Windows PowerShell 진입점의 검증 모드가 허용한 환경·포트만 통과시키고 출력과 부모 환경을 보호하는지 확인한다.
 @pytest.mark.skipif(os.name != "nt", reason="The local PowerShell launcher targets Windows")
 @pytest.mark.parametrize(
     "environment_name,port,expected_exit",

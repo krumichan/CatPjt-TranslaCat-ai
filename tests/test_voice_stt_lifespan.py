@@ -3,8 +3,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app import main
+from app.core import lifespan as runtime_lifespan
 
 
+# Voice의 로컬·호스팅 설정에 따라 필요한 전사만 예열하고, 종료 때 호스팅 대역과 공유 런타임을 정리하는지 확인한다.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("provider", ["faster-whisper", "openai"])
 async def test_lifespan_only_warms_required_voice_runtime_and_closes_hosted_client(provider):
@@ -29,10 +31,10 @@ async def test_lifespan_only_warms_required_voice_runtime_and_closes_hosted_clie
 
     # 실행
     with (
-        patch.multiple(main, **getters),
-        patch.object(main.settings, "AI_VOICE_WARM_UP", True),
-        patch.object(main.settings, "AI_VOICE_STT_PROVIDER", provider),
-        patch.object(main.settings, "OCR_WARM_UP", False),
+        patch.multiple(runtime_lifespan, **getters),
+        patch.object(runtime_lifespan.settings, "AI_VOICE_WARM_UP", True),
+        patch.object(runtime_lifespan.settings, "AI_VOICE_STT_PROVIDER", provider),
+        patch.object(runtime_lifespan.settings, "OCR_WARM_UP", False),
     ):
         async with main.lifespan(main.app):
             assert runtime.warm_up.await_count == (1 if provider == "faster-whisper" else 0)
