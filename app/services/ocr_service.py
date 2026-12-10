@@ -41,6 +41,7 @@ class OCRDocument:
 
 
 class OCRService:
+    # 언어·버전별 모델 캐시와 초기화·예측 잠금을 만든다. 모델은 최초 요청이나 예열에서 준비한다.
     def __init__(self) -> None:
         self._ocr_cache: dict[tuple[str, str], Any] = {}
         self._create_lock = asyncio.Lock()
@@ -56,6 +57,7 @@ class OCRService:
     ) -> str:
         return (await self.extract_document_from_upload(file, ocr_language)).text
 
+    # 업로드 형식과 크기를 확인해 이미지의 텍스트·좌표를 반환한다. 기록한 임시 파일은 성공·실패와 관계없이 정리한다.
     async def extract_document_from_upload(
         self,
         file: UploadFile,
@@ -70,6 +72,7 @@ class OCRService:
                 detail="이미지 파일 크기가 너무 큽니다.",
             )
 
+        # 원래 파일과 한도를 검사한 뒤에만 OCR에 전달할 임시 파일을 만든다.
         suffix = Path(file.filename or "").suffix.lower()
         temp_file_path = self._write_temp_file(contents, suffix)
 
@@ -77,12 +80,14 @@ class OCRService:
             language = (ocr_language or settings.OCR_LANGUAGE).strip()
             ocr = await self._get_ocr(language)
 
+            # 모델을 준비한 뒤 예측 잠금을 얻어 요청이 결과를 기다리는 동안 다른 예측의 진입을 막는다.
             async with self._predict_lock:
                 return await asyncio.to_thread(
                     self._extract_document_from_path,
                     ocr,
                     temp_file_path,
                 )
+        # 예측 또는 대기에서 오류가 나도 임시 파일을 정리한다. 먼저 삭제된 경우는 정상 정리로 취급한다.
         finally:
             try:
                 os.remove(temp_file_path)
@@ -111,6 +116,7 @@ class OCRService:
 
             return self._extract_document_from_path(ocr, path)
 
+    # 업로드의 MIME과 파일 확장자를 각각 확인한다. 허용하지 않는 입력은 바이트를 소비하기 전에 400으로 돌려준다.
     def _validate_file(self, file: UploadFile) -> None:
         content_type = file.content_type
         suffix = Path(file.filename or "").suffix.lower()
@@ -134,6 +140,7 @@ class OCRService:
             temp_file.write(processed_contents)
             return temp_file.name
 
+    # EXIF 방향과 모드 및 크기를 보정해 JPEG를 반환한다. 전처리가 실패하면 원래 바이트와 확장자를 OCR에 넘긴다.
     def _preprocess_image(self, contents: bytes, suffix: str) -> tuple[bytes, str]:
         try:
             image = Image.open(io.BytesIO(contents))
@@ -148,6 +155,7 @@ class OCRService:
             if image.mode == "L":
                 image = image.convert("RGB")
 
+            # 방향과 색 모드 및 크기를 맞춘 뒤에만 정해진 JPEG 품질로 인코딩한다.
             image.save(
                 output,
                 format="JPEG",
@@ -160,6 +168,7 @@ class OCRService:
             logger.warning("Receipt image preprocessing failed. error_type=%s", type(exc).__name__)
             return contents, suffix
 
+    # 픽셀 가로·세로 및 전체 면적 한도를 모두 적용해 비율을 유지한다. 한도 안이면 입력 이미지를 그대로 돌려준다.
     def _resize_image_safely(self, image: Image.Image) -> Image.Image:
         width, height = image.size
         max_width = settings.OCR_MAX_IMAGE_WIDTH
@@ -171,6 +180,7 @@ class OCRService:
             max_height / height if height > max_height else 1.0,
         )
 
+        # 세로·가로 한도를 계산한 뒤 전체 픽셀 제한이 더 작으면 그 비율까지 낮춘다.
         if width * height > max_pixels:
             pixel_ratio = (max_pixels / (width * height)) ** 0.5
             ratio = min(ratio, pixel_ratio)
@@ -189,7 +199,7 @@ class OCRService:
 
         return image
 
-    # 言語とモデルを単位に共有し、既存の呼び出しには設定済みモデルを使う。
+    # 언어와 모델 버전별로 캐시를 조회한다. 버전을 생략하면 기존 설정을 쓰고 생성에 성공한 모델만 저장한다.
     async def _get_ocr(self, language: str, *, ocr_version: str | None = None) -> Any:
         version = ocr_version or settings.OCR_VERSION
         cache_key = (language, version)
@@ -197,6 +207,7 @@ class OCRService:
         if cache_key in self._ocr_cache:
             return self._ocr_cache[cache_key]
 
+        # 생성 잠금을 기다리는 사이 다른 요청이 넣은 모델을 재사용하도록 캐시를 다시 확인한다.
         async with self._create_lock:
             if cache_key not in self._ocr_cache:
                 self._ocr_cache[cache_key] = await asyncio.to_thread(
@@ -207,7 +218,9 @@ class OCRService:
 
         return self._ocr_cache[cache_key]
 
+    # 지정 언어와 버전으로 PaddleOCR을 생성한다. 신형 옵션을 사용할 수 없는 오류에서는 호환 옵션으로 한 번 더 시도한다.
     def _create_ocr(self, language: str, ocr_version: str) -> Any:
+        # 모델 모듈이 설정을 읽기 전에 기본값을 넣는다. 프로세스에 이미 명시된 값은 유지한다.
         os.environ.setdefault(
             "PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK",
             str(settings.PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK),
@@ -233,6 +246,7 @@ class OCRService:
                 enable_mkldnn=settings.OCR_ENABLE_MKLDNN,
                 cpu_threads=settings.OCR_CPU_THREADS,
             )
+        # 신형 옵션으로 생성할 때 TypeError 또는 ValueError가 나면 기존 인자 조합으로 다시 시도한다.
         except (TypeError, ValueError):
             logger.info(
                 "PaddleOCR 3.x 파라미터 초기화에 실패하여 2.x 호환 파라미터로 재시도합니다."
@@ -245,6 +259,7 @@ class OCRService:
                 cpu_threads=settings.OCR_CPU_THREADS,
             )
 
+    # PaddleOCR 버전에 맞는 호출로 로컬 파일을 인식해 공통 문서를 반환한다. 실패는 500 오류로 보고한다.
     def _extract_document_from_path(self, ocr: Any, image_path: str) -> OCRDocument:
         try:
             if hasattr(ocr, "predict"):
@@ -262,12 +277,15 @@ class OCRService:
 
         return OCRDocument(lines=lines)
 
+    # PaddleOCR의 세대별 응답 또는 페이지 반복자에서 텍스트와 좌표·신뢰도를 읽어 입력 순서대로 돌려준다.
     def _collect_lines(self, value: Any) -> list[OCRLine]:
         if value is None:
             return []
         if not isinstance(value, (dict, list, tuple, str)) and hasattr(value, "json"):
             json_value = value.json() if callable(value.json) else value.json
             return self._collect_lines(json_value)
+
+        # 새 형식의 배열은 각 텍스트와 같은 위치의 상자·점수를 연결한다. 순서나 중복 텍스트를 합치지 않는다.
         if isinstance(value, dict):
             texts = value.get("rec_texts")
             if texts is not None:
@@ -293,6 +311,8 @@ class OCRService:
                 if isinstance(nested, (dict, list, tuple)):
                     lines.extend(self._collect_lines(nested))
             return lines
+
+        # 구형 단일 인식 행을 먼저 식별하고 나머지 배열이면 하위 페이지·행을 재귀적으로 펼친다.
         if isinstance(value, (list, tuple)):
             if (
                 len(value) == 2

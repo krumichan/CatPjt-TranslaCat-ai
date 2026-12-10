@@ -13,6 +13,7 @@ from app.ai.ports import StructuredGenerationResult
 from scripts.leveltest_runtime_provider import execute_leveltest_runtime
 
 
+# 레벨 테스트 종류별 합성 기록을 읽는다. LL 원본이 없는 실행에서는 저장소에 있는 스냅샷을 사용한다.
 @lru_cache(maxsize=4)
 def _fixtures(name: str) -> list[dict[str, Any]]:
     # 결합 테스트에서는 LL 원본 contract fixture를 우선 사용한다.
@@ -35,6 +36,7 @@ def _fixtures(name: str) -> list[dict[str, Any]]:
     return []
 
 
+# 등록된 로컬 레벨 테스트의 생성·평가 모델 출력을 반환한다. 지원하지 않는 요청은 None으로 보내고 명시적 실행 표식은 별도로 검사한다.
 def execute_leveltest_fixture(kwargs: dict[str, Any]) -> StructuredGenerationResult | None:
     schema = kwargs.get("schema_name_value")
     generation_schemas = {
@@ -50,6 +52,8 @@ def execute_leveltest_fixture(kwargs: dict[str, Any]) -> StructuredGenerationRes
         "LevelTestSpeakingEvaluationPayload",
     }:
         return None
+
+    # 레벨 테스트 스키마가 맞는 요청만 로컬 실행 표식과 단일 사용자 메시지 여부를 확인한다.
     if os.environ.get("TRANSLACAT_TEST_MODEL_EXECUTION") != "1":
         raise RuntimeError("Level Test fixture requires explicit local test marker")
     messages = kwargs.get("messages")

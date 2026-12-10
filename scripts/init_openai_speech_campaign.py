@@ -31,6 +31,7 @@ OPENAI_CAMPAIGN_LIMITS = {
 }
 
 
+# 이전 원장과 세 저장소 리비전을 기록한 새 QA 캠페인과 기준 원장을 만든다. 기존 출력 경로는 덮어쓰지 않는다.
 def initialize(output: Path, prior: Path) -> dict:
     if not prior.is_file():
         raise ValueError("Prior campaign ledger is required")
@@ -47,6 +48,8 @@ def initialize(output: Path, prior: Path) -> dict:
         name: subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
         for name, root in roots.items()
     }
+
+    # 원본 원장 지문과 리비전을 먼저 확보한 뒤 음성·말하기·듣기·읽기의 고정 검사 순서를 구성한다.
     cases = []
     for voice in ("marin", "cedar"):
         for sample in range(1, 4):
@@ -91,6 +94,8 @@ def initialize(output: Path, prior: Path) -> dict:
                     "expected": "passage/question quality + BE rows",
                 }
             )
+
+    # 전체 사례와 원본 정보가 결정된 뒤에만 폴더를 만들고 사례·비용 한도·초기 상태를 순서대로 저장한다.
     output.mkdir(parents=True, exist_ok=False)
     campaign_id = output.name
     manifest = {
@@ -125,6 +130,7 @@ def initialize(output: Path, prior: Path) -> dict:
     return {"campaignId": campaign_id, "caseCount": len(cases), "priorLedgerSha256": prior_hash}
 
 
+# 새 캠페인 경로와 이전 원장 경로를 CLI에서 받아 초기화하고 캠페인 ID와 사례 수, 원장 지문을 출력한다.
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, required=True)

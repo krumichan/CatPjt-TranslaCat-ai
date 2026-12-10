@@ -81,12 +81,14 @@ SOURCE_UNITS = [
 ]
 
 
+# 지정한 검사 캠페인의 비용·횟수 한도로 공용 원장을 열어 반환한다.
 def campaign_ledger() -> CampaignLedger:
     return CampaignLedger(
         ARTIFACT_ROOT / "live-ledger.json", CAMPAIGN, limits=LIMITS, stop_on_caller_cancel=False
     )
 
 
+# 같은 경로를 사용하는 프로세스의 공급자 슬롯 중 하나를 기다린다. 취소나 완료 시 확보한 잠금은 해제한다.
 @asynccontextmanager
 async def provider_slot(root: Path = ARTIFACT_ROOT):
     # 두 파일 잠금은 runner/HTTP server가 별도 프로세스여도 전체 동시성을 2로 제한한다.
@@ -103,6 +105,8 @@ async def provider_slot(root: Path = ARTIFACT_ROOT):
                 continue
         if acquired is None:
             await asyncio.sleep(0.05)
+
+    # 잠금이 확보된 뒤에만 호출자에게 실행을 넘기고 취소돼도 다른 프로세스가 이어서 슬롯을 쓸 수 있게 한다.
     try:
         yield
     finally:
@@ -110,9 +114,11 @@ async def provider_slot(root: Path = ARTIFACT_ROOT):
 
 
 class BudgetedExplicitProvider:
+    # 확정 입력을 실행할 제공자와 공유 QA 원장 및 슬롯 경로를 보관한다.
     def __init__(self, upstream: Any, ledger: CampaignLedger, *, slot_root: Path = ARTIFACT_ROOT):
         self.upstream, self.ledger, self.slot_root = upstream, ledger, slot_root
 
+    # 허용된 모델의 비용과 토큰 상한을 예약하고 공급자 응답을 반환한다. 실패 뒤 실제 사용량을 모르면 예약을 유지한다.
     async def execute_explicit(self, **kwargs):
         from app.ai.model_policy import get_model_name_for_tier
         from app.core.config import settings
@@ -130,6 +136,8 @@ class BudgetedExplicitProvider:
         reserve = Reservation(
             input_cap, output_cap, usd=(input_cap * inp_price + output_cap * out_price) / 1_000_000
         )
+
+        # 공유 슬롯을 확보한 다음 요청 지문과 비용을 먼저 저장해야 실제 실행 없이 예약을 거절할 수 있다.
         async with provider_slot(self.slot_root):
             attempt = self.ledger.reserve(
                 "NOVEL_EXPLICIT",
@@ -158,6 +166,8 @@ class BudgetedExplicitProvider:
                     failure=type(error).__name__,
                 )
                 raise
+
+            # 정상 응답의 양쪽 토큰이 모두 관측된 때에만 보수적 예약을 확인된 비용으로 정산한다.
             inp, out = result.input_tokens, result.output_tokens
             observed = (
                 None
@@ -171,14 +181,17 @@ class BudgetedExplicitProvider:
 
 
 class LimitedSpeechProvider:
+    # 지정 음성 제공자를 공용 캠페인 원장으로 감싼다.
     def __init__(self, upstream, ledger):
         self.upstream = BudgetedOpenAISpeechProvider(upstream, ledger, phase="NOVEL")
 
+    # 텍스트와 같은 슬롯을 얻은 뒤 음성 원장의 예약을 거쳐 합성 결과를 반환한다.
     async def synthesize_speech(self, **kwargs):
         async with provider_slot():
             return await self.upstream.synthesize_speech(**kwargs)
 
 
+# 고정 소설 문장으로 목표 길이별 평가 입력과 내용 보존 기준을 반환한다. 각 입력의 ID는 재실행해도 같다.
 def fixed_corpus() -> dict:
     # 번역/최적화 전에 고정하는 자체 작성 corpus와 필수 의미 기준이다.
     cases = []
@@ -208,6 +221,7 @@ def fixed_corpus() -> dict:
     }
 
 
+# 항목 내부를 쪼개지 않고 문자 상한에서 새 조각을 시작한다. 입력 순서와 ID를 그대로 반환한다.
 def chunks(items: list[dict], limit: int) -> list[list[dict]]:
     planned, current, chars = [], [], 0
     for item in items:
@@ -216,11 +230,14 @@ def chunks(items: list[dict], limit: int) -> list[list[dict]]:
             current, chars = [], 0
         current.append(item)
         chars += len(item["source"])
+
+    # 다음 항목이 더는 없는 경우에도 마지막에 채운 조각을 결과에 포함한다.
     if current:
         planned.append(current)
     return planned
 
 
+# 항목별 ID와 번역을 요구하는 고정 응답 구조를 새로 만들어 반환한다.
 def response_schema() -> dict:
     return {
         "type": "object",
@@ -240,6 +257,7 @@ def response_schema() -> dict:
     }
 
 
+# 고정 모델 정책과 스키마로 입력 조각을 한 번 번역한다. 각 ID가 한 번씩 있고 결과 문자열이 비어 있지 않을 때만 반환한다.
 async def translate_chunk(provider, items):
     from app.ai.model_policy import AiModelTier
 
@@ -255,6 +273,8 @@ async def translate_chunk(provider, items):
         schema_name_value="novel_translation",
         strict=True,
     )
+
+    # 응답 형태를 먼저 확인하고 원래 ID와 대응 가능한 항목만 번역 결과로 인정한다.
     output = result.data
     if not isinstance(output, dict) or not isinstance(output.get("items"), list):
         raise ValueError("OUTPUT_STRUCTURE_INVALID")
@@ -271,6 +291,7 @@ async def translate_chunk(provider, items):
     return result
 
 
+# 고정 입력의 번역 조각별 실행을 관측하고 지연·사용량·검증 결과를 파일에 쓴다. 스모크 모드는 합성 음성도 검증 자료로 남긴다.
 async def benchmark(mode: str):
     from app.ai.providers.openai.client import OpenAIService
     from app.ai.providers.openai.speech import OpenAISpeechService
@@ -278,6 +299,8 @@ async def benchmark(mode: str):
     ledger = campaign_ledger()
     raw = OpenAIService()
     provider = BudgetedExplicitProvider(raw, ledger)
+
+    # 비교 실행 전에 입력 자료를 저장하고 이후에는 같은 파일을 읽어 사례가 바뀌지 않게 한다.
     corpus_path = ARTIFACT_ROOT / "fixed-corpus.json"
     if not corpus_path.exists():
         atomic_json(corpus_path, fixed_corpus())
@@ -293,6 +316,7 @@ async def benchmark(mode: str):
                 started = time.monotonic()
                 semaphore = asyncio.Semaphore(concurrency)
 
+                # 각 변형의 동시 한도와 시작 시각을 고정해 해당 조각의 첫 완료 지연을 기록한다.
                 async def run_one(chunk, active_semaphore=semaphore, origin=started):
                     async with active_semaphore:
                         result = await translate_chunk(provider, chunk)
@@ -307,6 +331,8 @@ async def benchmark(mode: str):
                 outcomes = await asyncio.gather(
                     *(run_one(c) for c in chunks(case["items"], size)), return_exceptions=True
                 )
+
+                # 실행한 모든 조각을 모은 뒤 일부 실패를 포함해 지연·실제 호출을 계산한다.
                 success = [o for o in outcomes if isinstance(o, dict)]
                 record = {
                     "variant": variant,
@@ -337,6 +363,8 @@ async def benchmark(mode: str):
                 )
             if mode == "smoke":
                 break
+
+        # 번역 스모크를 마친 뒤에만 고정된 두 언어의 합성을 같은 비용 원장 아래 실행한다.
         if mode == "smoke":
             speech_raw = OpenAISpeechService()
             speech = LimitedSpeechProvider(speech_raw, ledger)
@@ -373,6 +401,7 @@ async def benchmark(mode: str):
         atomic_json(ARTIFACT_ROOT / "live-budget-summary.json", ledger.snapshot())
 
 
+# 고정 소설 QA 인증과 공급자 제한을 적용한 앱을 지정한 루프백 포트에서 시작한다.
 def serve(port: int):
     import uvicorn
     from pydantic import SecretStr
@@ -391,6 +420,8 @@ def serve(port: int):
     settings.NOVEL_SERVER_API_KEY = SecretStr(key_path.read_text(encoding="utf-8"))
     settings.AI_VOICE_WARM_UP = False
     settings.OCR_WARM_UP = False
+
+    # 자격 설정이 끝나면 텍스트와 음성에 같은 실행 원장을 연결하고 허용 경로를 구성한다.
     ledger = campaign_ledger()
     provider = BudgetedExplicitProvider(OpenAIService(), ledger)
     speech = LimitedSpeechProvider(OpenAISpeechService(), ledger)
@@ -398,6 +429,7 @@ def serve(port: int):
     app.dependency_overrides[get_speech_execution_provider] = lambda: speech
 
     # 테스트 서버는 기존 전체 app의 인증 미들웨어를 사용하되 소설 두 경로만 개방한다.
+    # 소설 실행과 음성 합성 및 기본 경로만 실제 앱에 넘긴다. 차단 경로는 고정 오류를 반환한다.
     @app.middleware("http")
     async def restrict_live_test_routes(request, call_next):
         from fastapi.responses import JSONResponse
@@ -424,6 +456,7 @@ def serve(port: int):
     uvicorn.run(app, host="127.0.0.1", port=port, access_log=False, log_level="warning")
 
 
+# 준비·스모크·비교 실행·로컬 서버 중 지정한 동작을 실행한다. 실제 제공자 호출은 명시한 선택이 필요하다.
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["prepare", "smoke", "benchmark", "serve"])
@@ -437,6 +470,8 @@ def main():
             atomic_json(path, fixed_corpus())
         print("FIXED_CORPUS_READY")
         return
+
+    # 데이터 준비만 선택한 경우에는 위에서 종료한다. 나머지 경로는 실제 실행 옵션을 확인한 후 진행한다.
     if not args.live:
         parser.error("Actual OpenAI calls require explicit --live")
     logging.getLogger("httpx").setLevel(logging.WARNING)

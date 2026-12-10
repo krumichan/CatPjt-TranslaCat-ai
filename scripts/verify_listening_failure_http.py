@@ -18,6 +18,7 @@ CONTROL = (
 
 
 class ListeningClient:
+    # 로컬 BE에서 새 합성 계정을 만들고 인증·듣기 설정을 마친 클라이언트를 준비한다. 요청 계약 오류는 즉시 호출자에게 전달한다.
     def __init__(self) -> None:
         self.count = 0
         self.client = httpx.Client(base_url="http://127.0.0.1:18767/api/v1", timeout=20)
@@ -26,6 +27,8 @@ class ListeningClient:
             "email": f"lf-{identity}@example.test",
             "password": "Synthetic-" + uuid.uuid4().hex,
         }
+
+        # 계정을 등록한 후 로그인 토큰을 얻어 같은 계정으로 학습 설정을 저장한다.
         self.call("POST", "/auth/register", {**account, "username": "Synthetic Listening"})
         login = self.call("POST", "/auth/login", account)
         self.client.headers["Authorization"] = "Bearer " + login["accessToken"]
@@ -40,6 +43,7 @@ class ListeningClient:
             },
         )
 
+    # 로컬 BE로 요청 한 건을 보내고 HTTP 200의 업무 본문을 반환한다. 실패는 상태를 담은 검사 오류로 알린다.
     def call(self, method: str, path: str, body: object = None) -> Any:
         self.count += 1
         response = self.client.request(method, path, json=body)
@@ -50,6 +54,7 @@ class ListeningClient:
     def learning(self, method: str, path: str, body: object = None) -> Any:
         return self.call(method, "/language-learning/listening" + path, body)
 
+    # 절대 기한까지 상태를 읽어 조건이 처음 맞는 응답을 반환한다. 기한 안에 해당 상태를 보지 못하면 실패한다.
     def wait(self, path: str, condition: Callable[[dict[str, Any]], bool]) -> dict[str, Any]:
         end = time.monotonic() + 50
         while time.monotonic() < end:
@@ -64,6 +69,7 @@ def control(failure: str | None) -> None:
     CONTROL.write_text(json.dumps({"failure": failure}), encoding="utf-8")
 
 
+# 합성 제어를 바꿔 듣기 생성·음원·평가의 실패와 수동 복구를 검증한다. 시작 시 설정이 비어 있어야 하며 검사 종료 시 제어를 지운다.
 def main() -> None:
     if CONTROL.exists():
         raise RuntimeError("Existing Listening fixture control must be resolved before this test")
@@ -99,6 +105,8 @@ def main() -> None:
             ("INTERPRETATION", "합성 의미 답변"),
         ):
             failed.learning("POST", f"/attempts/{attempt_id}/responses/{task}", {"answer": answer})
+
+        # 성공했던 자막 평가와 두 과제의 답을 보존했는지 비교하도록 제출 직전에 평가 오류를 주입한다.
         control("SCHEMA_INVALID")
         failed.learning("POST", f"/attempts/{attempt_id}/submit", {"actualDurationMs": 1200})
         session_path = f"/sessions/{session['sessionId']}"
@@ -140,6 +148,8 @@ def main() -> None:
         )
         old_items = state["items"]
         assert not old_items[0]["ttsRetryAllowed"]
+
+        # 오디오 검증에 이미 실패한 항목을 확보한 뒤 생성 오류를 주입해 기존 항목을 폐기하는지 확인한다.
         control("SCHEMA_INVALID")
         partial.learning("POST", path + "/retry-generation")
         failed_again = partial.wait(
@@ -157,6 +167,7 @@ def main() -> None:
             f"Listening failure HTTP checks={sum(client.count for client in clients)} "
             f"elapsedSeconds={time.monotonic() - started:.2f} paidCalls=0"
         )
+    # 각 검사 클라이언트를 닫고 이 실행이 만든 합성 상태 제어를 다음 실행 전에 정리한다.
     finally:
         for client in clients:
             client.client.close()

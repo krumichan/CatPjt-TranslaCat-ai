@@ -22,6 +22,7 @@ from scripts.qa_campaign_be_api import Client
 from scripts.qa_campaign_be_workflows import listening
 
 
+# 격리 QA 캠페인에서 아직 실행하지 않은 합성 계정 하나를 준비하고, 정상 로그인과 설정을 마친 뒤 고정 듣기 사례를 실행한다.
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path, required=True)
@@ -54,6 +55,7 @@ def main() -> None:
     def query(sql: str) -> str:
         return bootstrap._qa_mysql_query(manifest, private, sql)
 
+    # 실행 시작 상태를 기록한 뒤 합성 계정 식별자가 아직 없는지 확인하고 기존 등록 HTTP 경로를 이용한다.
     if query(f"SELECT COUNT(*) FROM user WHERE email=CONVERT(0x{email_hex} USING utf8mb4);") != "0":
         raise ValueError("Synthetic QA email already exists")
     registered_status, registered = bootstrap._qa_request(
@@ -98,6 +100,7 @@ def main() -> None:
         raise ValueError("Exact synthetic QA auth fixture update failed")
     report["status"] = "AUTH_FIXTURE_UPDATED"
     bootstrap._write_json(artifact, report)
+    # 격리 계정 준비 증빙을 남긴 뒤 정상 로그인으로 인증을 다시 확인한다. 인증이 실패하면 후속 생성으로 넘어가지 않는다.
     login_status, login = bootstrap._qa_request(
         "/api/v1/auth/login",
         {
@@ -119,6 +122,7 @@ def main() -> None:
     report["profileFixture"] = profile["status"]
     bootstrap._write_json(artifact, report)
 
+    # 검증 계정이 준비된 후 학습 설정을 실제 HTTP로 저장하고 응답 상태를 기록한다.
     settings = {
         "originLanguage": "ko",
         "learningLanguage": "ja",
@@ -156,6 +160,7 @@ def main() -> None:
         != "0"
     ):
         raise ValueError("New synthetic user unexpectedly has a DICTATION set")
+    # 현재 계정에 같은 모드가 없는 것을 확인한 뒤 고정 검증 사례만 실행한다.
     result = listening(client, "DICTATION", difficulty="CHALLENGE", case_id="u4dc1")
     report.update(
         {

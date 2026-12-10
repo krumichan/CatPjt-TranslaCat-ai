@@ -26,6 +26,7 @@ PCM = b"\xe8\x03\x18\xfc" * 800
 
 
 class FakeSocket:
+    # 서버 이벤트와 설정 거부 여부를 준비하고 전송 내용과 종료 상태를 관찰할 수 있게 한다.
     def __init__(self, events: list[dict[str, Any]], *, reject_setup: bool = False) -> None:
         self.events = events
         self.reject_setup = reject_setup
@@ -39,6 +40,7 @@ class FakeSocket:
     async def __aexit__(self, *args: Any) -> None:
         self.exited = True
 
+    # JSON 송신을 기록한다. commit 명령이 오면 가짜 서버 응답을 시작할 수 있게 신호를 보낸다.
     async def send(self, raw: str) -> None:
         event = json.loads(raw)
         self.sent.append(event)
@@ -77,6 +79,7 @@ async def audio_frames() -> AsyncIterator[bytes]:
     yield PCM * 2
 
 
+# 실시간 인식이 16k PCM을 한 번만 24k로 바꾸고 중복 조각을 제외한 뒤 commit 이후의 확정 교정을 반영하는지 확인한다.
 @pytest.mark.asyncio
 async def test_live_provider_resamples_once_commits_drains_and_reconciles_final(
     monkeypatch: pytest.MonkeyPatch,
@@ -127,6 +130,7 @@ async def test_live_provider_resamples_once_commits_drains_and_reconciles_final(
     assert socket.exited
 
 
+# 잘린 이벤트·다른 항목 ID·잘못된 크기 또는 오류 응답을 받으면 확정 전사로 처리하지 않고 소켓을 닫는지 확인한다.
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "events",
@@ -160,6 +164,7 @@ async def test_live_provider_rejects_error_truncation_wrong_item_and_unbounded_t
     assert socket.exited
 
 
+# 세션 설정이 거부되면 초기 설정 요청 외에 음성 프레임을 보내지 않는지 확인한다.
 @pytest.mark.asyncio
 async def test_rejected_setup_never_uploads_audio(monkeypatch: pytest.MonkeyPatch):
     # 준비
@@ -181,6 +186,7 @@ async def test_rejected_setup_never_uploads_audio(monkeypatch: pytest.MonkeyPatc
 
 
 class FakeLiveProvider:
+    # 첫 자막과 시작 신호를 기록하고 전송 PCM과 다음 콜백을 검증할 자료를 준비한다.
     def __init__(self, source: str = "We will meet tomorrow.") -> None:
         self.source = source
         self.started = asyncio.Event()
@@ -188,6 +194,7 @@ class FakeLiveProvider:
         self.pcm: list[bytes] = []
         self.calls = 0
 
+    # 첫 자막을 전달한 뒤 오디오 반복자를 비워 실시간 요청이 실제 받은 PCM 순서를 기록한다.
     async def transcribe_stream(self, audio: AsyncIterator[bytes], *, receive: Any) -> None:
         self.calls += 1
         self.receive = receive
@@ -204,6 +211,7 @@ class FakeLanguage:
     ready = True
     model_version = "fake"
 
+    # 검출 언어와 신뢰 표시 및 반환 제어 신호를 둔다. 각 호출의 요청 인자는 목록에 기록한다.
     def __init__(self, language: str | None = "en", *, trusted: bool = True) -> None:
         self.language = language
         self.trusted = trusted
@@ -211,6 +219,7 @@ class FakeLanguage:
         self.release.set()
         self.calls: list[dict[str, Any]] = []
 
+    # 호출 인자를 저장한 뒤 테스트가 보류를 풀 때 지정해 둔 언어를 반환한다.
     async def transcribe_pcm(self, _: bytes, **kwargs: Any) -> VoiceSttResult:
         self.calls.append(kwargs)
         await self.release.wait()
@@ -238,12 +247,14 @@ class FakeGuard:
 class FakeTranslation:
     ready = True
 
+    # 번역 호출 목록·시작 알림·결과 보류 신호를 준비한다. 기본으로는 결과를 바로 반환한다.
     def __init__(self) -> None:
         self.calls: list[str] = []
         self.started: asyncio.Queue[str] = asyncio.Queue()
         self.release = asyncio.Event()
         self.release.set()
 
+    # 번역을 요청한 당시의 원문으로 호출을 기록한다. 검증이 결과를 허용할 때 그 원문을 포함한 가짜 번역을 반환한다.
     async def translate(self, *, source_text: str, **kwargs: Any) -> Any:
         self.calls.append(source_text)
         self.started.put_nowait(source_text)
@@ -251,6 +262,7 @@ class FakeTranslation:
         return SimpleNamespace(translated_text="번역: " + source_text)
 
 
+# 초기 PCM과 모의 제공자를 연결한 미리보기 작업을 만들고 이벤트 목록과 대조에 필요한 객체를 함께 돌려준다.
 def make_job(
     *,
     provider: FakeLiveProvider | None = None,
@@ -290,6 +302,7 @@ async def cleanup(job: VoicePreviewJob) -> None:
     await asyncio.gather(job.task, return_exceptions=True)
 
 
+# 실시간 자막이 먼저 와도 독립 검출이 끝날 때까지 자막 발행과 번역을 보류하는지 확인한다.
 @pytest.mark.asyncio
 async def test_language_gate_holds_source_and_translation_until_independent_detection():
     # 준비: 실시간 source가 먼저 나와도 독립 언어 감지를 기다린다.
@@ -311,6 +324,7 @@ async def test_language_gate_holds_source_and_translation_until_independent_dete
         await cleanup(job)
 
 
+# 미확정·비지원·수동 선택 불일치 언어에서는 이벤트나 번역 요청을 발행하지 않고 원본 PCM을 해제하는지 확인한다.
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "detected,trusted,manual",
@@ -335,6 +349,7 @@ async def test_rejected_language_never_publishes_or_translates(
     assert job._initial.pcm_bytes == b""
 
 
+# 음성 근거가 없으면 실시간 인식과 언어 검출 및 번역 요청을 모두 생략하는지 확인한다.
 @pytest.mark.asyncio
 async def test_no_speech_skips_both_external_providers():
     # 준비
@@ -347,6 +362,7 @@ async def test_no_speech_skips_both_external_providers():
     assert not provider.calls and not language.calls and not translation.calls and not updates
 
 
+# 전역 미리보기 슬롯이 모두 점유되면 추가 작업을 기다리지 않고 원본 PCM과 내부 대기열을 비우는지 확인한다.
 @pytest.mark.asyncio
 async def test_full_global_slots_skip_and_release_audio_snapshot():
     # 준비: 전역 네 자리를 이미 사용 중인 상황이다.
@@ -364,6 +380,7 @@ async def test_full_global_slots_skip_and_release_audio_snapshot():
     assert job._queue.empty() and not job._active
 
 
+# 다음 PCM 스냅샷이 이전 구간을 포함해도 차이만 보내고, 확정 스냅샷의 마지막 오디오까지 처리하는지 확인한다.
 @pytest.mark.asyncio
 async def test_cumulative_audio_snapshots_do_not_duplicate_pcm_and_final_drains():
     # 준비
@@ -381,6 +398,7 @@ async def test_cumulative_audio_snapshots_do_not_duplicate_pcm_and_final_drains(
     assert updates and updates[-1].translated_text == updates[-1].source_text
 
 
+# 발화당 번역을 두 번으로 제한하고 간격을 넘긴 시점의 최신 자막으로만 두 번째 시도를 하는지 확인한다.
 @pytest.mark.asyncio
 async def test_translation_is_coalesced_and_capped_at_two_calls_per_utterance(
     monkeypatch: pytest.MonkeyPatch,
@@ -418,6 +436,7 @@ async def test_translation_is_coalesced_and_capped_at_two_calls_per_utterance(
         await cleanup(job)
 
 
+# 번역이 진행되는 동안 원본 자막이 바뀌면 오래된 번역을 새 자막에 붙이지 않고 교정된 결과를 제공하는지 확인한다.
 @pytest.mark.asyncio
 async def test_source_correction_discards_inflight_old_translation():
     # 준비: 번역 중 인식된 문장의 날짜가 교정된다.
@@ -446,6 +465,7 @@ async def test_source_correction_discards_inflight_old_translation():
         await cleanup(job)
 
 
+# 미리보기 작업을 취소해 소유권을 잃으면 뒤늦은 제공자 콜백을 무시하고 보관하던 PCM을 비우는지 확인한다.
 @pytest.mark.asyncio
 async def test_cancelled_job_cannot_publish_late_provider_callback():
     # 준비
@@ -461,6 +481,7 @@ async def test_cancelled_job_cannot_publish_late_provider_callback():
     assert len(updates) == before and job._initial.pcm_bytes == b""
 
 
+# 확정 자막이 첫 발화의 미리보기를 닫고, 다음 발화는 독립 리비전을 사용하며, 작업 종료 후 늦은 응답을 무시하는지 확인한다.
 @pytest.mark.asyncio
 async def test_context_final_barrier_next_utterance_and_shutdown_keep_preview_ownership():
     # 준비: 실제 stream context에 fake preview/언어/번역 서비스만 연결한다.
@@ -536,6 +557,7 @@ async def test_context_final_barrier_next_utterance_and_shutdown_keep_preview_ow
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
+# 발화가 겹쳐도 채널별 미리보기 작업은 동시에 두 개만 유지하는지 확인한다.
 @pytest.mark.asyncio
 async def test_context_caps_preview_jobs_at_two_per_channel():
     # 준비

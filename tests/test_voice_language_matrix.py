@@ -21,6 +21,7 @@ UTTERANCES = {
 LANGUAGE_PAIRS = list(permutations(UTTERANCES, 2))
 
 
+# 세 언어의 여섯 방향에서 미리보기·확정 번역이 언어와 이전 원문을 공급자에 전달하고 지정된 텍스트를 반환하는지 검증한다.
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("source_language", "target_language"), LANGUAGE_PAIRS)
 @pytest.mark.parametrize(
@@ -74,6 +75,7 @@ async def test_all_translation_directions_preserve_language_and_context(
     assert not result.translation_skipped
 
 
+# 지원 언어 조합별 재시도 계약을 검증하고 같은 요청을 반복하면 이전 확정 결과를 사용하는지 확인한다.
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("source_language", "target_language"), LANGUAGE_PAIRS)
 async def test_retry_contract_keeps_each_direction_and_reuses_completed_result(
@@ -118,6 +120,7 @@ async def test_retry_contract_keeps_each_direction_and_reuses_completed_result(
     call.assert_awaited_once()
 
 
+# 지원 언어 각각에서 출발과 도착이 같으면 원문을 반환하고 공급자 비용이 생기지 않는지 확인한다.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("language", UTTERANCES)
 async def test_same_language_preserves_original_without_a_model_call(language):
@@ -130,7 +133,9 @@ async def test_same_language_preserves_original_without_a_model_call(language):
 
     # 실행
     result = await service.translate(
-        source_text=UTTERANCES[language], source_language=language, target_language=language
+        source_text=UTTERANCES[language],
+        source_language=language,
+        target_language=language
     )
 
     # 검증: 영어도 동일 언어 번역을 생략한다.
@@ -139,6 +144,7 @@ async def test_same_language_preserves_original_without_a_model_call(language):
     call.assert_not_awaited()
 
 
+# 수동 선택 스트림이 지원 언어 조합의 출발·이전 확정·도착 코드를 그대로 읽는지 검사한다.
 @pytest.mark.parametrize(("source_language", "target_language"), LANGUAGE_PAIRS)
 def test_manual_stream_accepts_each_supported_direction(source_language, target_language):
     # 준비

@@ -27,6 +27,7 @@ _MAX_REQUEST_BYTES = 500_000
 _execution_slots: WeakValueDictionary[int, asyncio.Semaphore] = WeakValueDictionary()
 
 
+# 현재 이벤트 루프에서 범용 모델 호출이 공유하는 세마포어를 얻는다. 없으면 설정한 동시성으로 만든다.
 def _execution_slot() -> asyncio.Semaphore:
     # 실제 worker의 event loop별로 공유해 범용 실행의 Provider 병렬 호출을 제한한다.
     loop_id = id(asyncio.get_running_loop())
@@ -37,6 +38,7 @@ def _execution_slot() -> asyncio.Semaphore:
     return slot
 
 
+# 입력·스키마 검증 후 범용 모델을 한 번 실행한다. 공급자 응답과 사용량을 반환하며 기술 실패를 HTTP 오류로 분류한다.
 @router.post("/execute", response_model=ModelExecutionResponse)
 async def execute_model(
     request: Request,
@@ -59,6 +61,7 @@ async def execute_model(
             detail={"code": "EXECUTION_REQUEST_INVALID", "retryable": False},
         ) from None
 
+    # 요청을 검증한 뒤 남은 시간 안에서 실행 슬롯을 확보한다. 슬롯 대기도 같은 제한에 포함된다.
     try:
         async with asyncio.timeout(command.remaining_milliseconds / 1000.0):
             async with _execution_slot():

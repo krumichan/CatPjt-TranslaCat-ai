@@ -6,6 +6,7 @@ from app.schemas.voice_translation import VoiceError, VoiceErrorCode, VoiceStage
 
 
 class VoicePipelineException(Exception):
+    # 공개할 오류 코드·처리 단계·메시지·재시도 가능 여부를 보관한다. 같은 값으로 HTTP와 스트림 오류를 만든다.
     def __init__(
         self,
         *,
@@ -29,6 +30,7 @@ class VoicePipelineException(Exception):
         )
 
 
+# 공급자 예외를 공개할 번역 오류로 바꾼다. 시간 초과를 따로 알리고 명시적인 재시도 금지를 보존한다.
 def map_translation_provider_exception(exc: Exception) -> VoicePipelineException:
     # 공급자의 영구 실패 판정을 우선 보존하고 SDK 전송 오류를 구분한다.
     status_code = _read_status_code(exc)
@@ -41,6 +43,7 @@ def map_translation_provider_exception(exc: Exception) -> VoicePipelineException
             retryable=not explicitly_permanent,
         )
 
+    # 시간 초과를 먼저 구분한 뒤 연결 오류와 일시 상태 코드에서만 재시도 가능 여부를 계산한다.
     retryable = not explicitly_permanent and (
         isinstance(exc, (ConnectionError, APIConnectionError))
         or status_code
@@ -59,6 +62,7 @@ def map_translation_provider_exception(exc: Exception) -> VoicePipelineException
     )
 
 
+# 알려진 예외 속성의 정수 상태를 우선 반환한다. 없으면 첨부 응답의 상태 코드를 확인한다.
 def _read_status_code(exc: Exception) -> int | None:
     for attribute in ("status_code", "status", "code"):
         value = getattr(exc, attribute, None)

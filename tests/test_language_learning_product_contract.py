@@ -7,6 +7,7 @@ from app.ai.prompt_registry import get_prompt_rule
 from app.api.v1 import api_router
 
 
+# 현재 AI 공개 라우터에서 이관된 Practice 생성 경로가 더 이상 등록되지 않아 404를 내는지 확인한다.
 def test_replaced_practice_endpoint_is_not_registered():
     # 준비: 실제 공개 router를 사용하되 모델 실행이나 서비스 lifespan은 시작하지 않는다.
     app = FastAPI()

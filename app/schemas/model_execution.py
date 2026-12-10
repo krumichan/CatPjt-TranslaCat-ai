@@ -37,6 +37,7 @@ class ModelExecutionRequest(BaseModel):
     strict: bool = False
     task_name: str | None = Field(default=None, alias="taskName", max_length=100)
 
+    # 모델 등급에 맞는 추론 설정과 응답 스키마·이름의 조합을 확인한다. 유효한 요청을 그대로 반환한다.
     @model_validator(mode="after")
     def validate_profile(self) -> ModelExecutionRequest:
         expected = {

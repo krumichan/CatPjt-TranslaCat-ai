@@ -14,6 +14,7 @@ def test_leveltest_fixture_requires_explicit_test_marker(monkeypatch):
         execute_leveltest_fixture({"schema_name_value": "ListeningINTERPRETATION"})
 
 
+# 레벨 테스트 대역이 정확히 기록된 문장에만 제공자 응답을 돌려주고 다른 합성 문장은 거절하는지 확인한다.
 def test_leveltest_fixture_accepts_only_recorded_synthetic_text(monkeypatch):
     # 준비
     monkeypatch.setenv("TRANSLACAT_TEST_MODEL_EXECUTION", "1")
@@ -35,6 +36,7 @@ def test_leveltest_fixture_accepts_only_recorded_synthetic_text(monkeypatch):
     assert unknown is None
 
 
+# 등록된 로컬 레벨 테스트 요청에서는 후보만 반환하고 다른 요청 ID에는 픽스처를 제공하지 않는지 검사한다.
 def test_leveltest_runtime_only_returns_outputs_for_local_synthetic_generation(monkeypatch):
     # 준비
     monkeypatch.setenv("TRANSLACAT_TEST_MODEL_EXECUTION", "1")
@@ -54,6 +56,8 @@ def test_leveltest_runtime_only_returns_outputs_for_local_synthetic_generation(m
 
     # 실행
     result = execute_leveltest_fixture(kwargs)
+
+    # 같은 후보 입력을 한 번 처리한 뒤 요청 ID만 바꿔 대역이 임의의 사용자 요청까지 확장되지 않는지 확인한다.
     payload["requestId"] = "unrecognized-request"
     unknown = execute_leveltest_fixture(
         {

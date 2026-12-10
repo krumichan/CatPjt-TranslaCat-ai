@@ -32,6 +32,7 @@ _GEMINI_SCHEMA_KEYS_TO_DROP = frozenset(
 )
 
 
+# 기존 검증 스키마를 복사해 Gemini 전송에 필요한 구조만 반환한다. 호출자의 원래 스키마는 이후 검증에 사용한다.
 def sanitize_gemini_response_schema(schema: dict | None) -> dict | None:
     """Return a Gemini-compatible copy of a JSON schema.
 
@@ -47,7 +48,9 @@ def sanitize_gemini_response_schema(schema: dict | None) -> dict | None:
     return _sanitize_schema_node(deepcopy(schema))
 
 
+# 중첩 스키마에서 제공자에 보내지 않을 제약을 제거한다. properties와 정의의 사용자 필드명은 그대로 둔다.
 def _sanitize_schema_node(value: Any) -> Any:
+    # 속성명이나 정의명은 스키마 제약 키와 같을 수 있으므로 하위 스키마에만 필터를 적용한다.
     if isinstance(value, dict):
         return {
             key: (

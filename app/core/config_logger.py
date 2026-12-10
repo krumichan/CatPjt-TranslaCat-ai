@@ -5,6 +5,7 @@ from logging.config import dictConfig
 from app.core.config import settings
 
 
+# 애플리케이션과 의존성 로그 수준을 현재 프로세스에 적용한다. 이미 지정한 네이티브 라이브러리 환경 설정은 유지한다.
 def setup_logging() -> None:
     os.environ.setdefault("GLOG_minloglevel", "2")
     os.environ.setdefault("FLAGS_minloglevel", "2")
@@ -13,6 +14,7 @@ def setup_logging() -> None:
         str(settings.PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK),
     )
 
+    # 네이티브 라이브러리 기본값을 준비한 뒤 시작 시 나오는 두 종류의 경고만 필터링한다.
     warnings.filterwarnings("ignore", message="No ccache found.*")
     warnings.filterwarnings(
         "ignore",
@@ -66,4 +68,5 @@ def setup_logging() -> None:
         },
     }
 
+    # 애플리케이션·서버·외부 모듈의 로그 수준을 모두 정한 뒤 한 번 적용한다.
     dictConfig(logging_config)

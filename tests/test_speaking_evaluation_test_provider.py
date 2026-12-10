@@ -27,6 +27,7 @@ def test_requires_explicit_test_marker(monkeypatch):
         execute_speaking_evaluation_fixture(_request())
 
 
+# 말하기 평가 대역이 원본 모델의 지표만 제공하고, 공용 점수와 적격성은 계산하지 않는지 확인한다.
 def test_returns_model_output_only(monkeypatch):
     # 준비
     monkeypatch.setenv("TRANSLACAT_TEST_MODEL_EXECUTION", "1")
@@ -41,6 +42,7 @@ def test_returns_model_output_only(monkeypatch):
     assert "eligibility" not in result.data
 
 
+# 말하기 세션 모양의 본문이 있어도 스키마 이름이 다른 작업이면 평가 대역을 사용하지 않는지 검증한다.
 def test_unrecognized_task_cannot_use_fixture():
     # 준비
     request = _request()

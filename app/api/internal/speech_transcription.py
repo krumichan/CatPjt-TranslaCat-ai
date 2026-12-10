@@ -40,6 +40,7 @@ async def _command(
 async def _command(request: Request, schema: type[AudioDecodeCommand]) -> AudioDecodeCommand: ...
 
 
+# 요청 스트림의 전체 바이트를 제한하고 지정한 명령 스키마로 검증한다. 한도를 넘거나 파싱이 실패하면 공개 오류 코드를 반환한다.
 async def _command(request: Request, schema: type[BaseModel]) -> BaseModel:
     # 프레임과 prompt의 입력 크기를 먼저 제한하고 오류에는 원문을 노출하지 않는다.
     data = bytearray()
@@ -49,6 +50,8 @@ async def _command(request: Request, schema: type[BaseModel]) -> BaseModel:
                 413, detail={"code": "SPEECH_REQUEST_TOO_LARGE", "retryable": False}
             )
         data.extend(chunk)
+
+    # 전체 본문이 한도 안에서 수집됐을 때만 JSON과 명령 스키마를 검사한다.
     try:
         return schema.model_validate(json.loads(data))
     except (ValidationError, ValueError, TypeError, UnicodeDecodeError, RecursionError):
@@ -57,6 +60,7 @@ async def _command(request: Request, schema: type[BaseModel]) -> BaseModel:
         ) from None
 
 
+# base64를 엄격하게 디코딩하고 비어 있지 않은 한도 내 오디오를 반환한다. 인코딩 오류와 크기 초과는 422다.
 def _bytes(encoded: str) -> bytes:
     try:
         value = base64.b64decode(encoded, validate=True)
@@ -69,10 +73,13 @@ def _bytes(encoded: str) -> bytes:
         ) from None
 
 
+# 오디오를 공통 PCM WAV로 변환하고 길이와 음량 통계를 반환한다. 디코딩 시간 제한과 입력 오류는 분리해 응답한다.
 @router.post("/normalize", response_model=AudioDecodeResponse)
 async def normalize(request: Request) -> AudioDecodeResponse:
     command = await _command(request, AudioDecodeCommand)
     data = _bytes(command.audio_base64)
+
+    # 정상 바이트를 확보한 뒤 오디오 디코딩에 남은 시간을 적용한다.
     try:
         async with asyncio.timeout(command.remaining_milliseconds / 1000.0):
             result = await asyncio.to_thread(AudioDecoder().decode, data)
@@ -94,6 +101,7 @@ async def normalize(request: Request) -> AudioDecodeResponse:
     )
 
 
+# 16kHz PCM WAV에 기술적 음성 근거가 있는지 반환한다. 형식 오류는 탐지를 시작하기 전에 거부한다.
 @router.post("/evidence")
 async def evidence(
     request: Request,
@@ -119,6 +127,7 @@ async def evidence(
         raise HTTPException(
             422, detail={"code": "AUDIO_FORMAT_INVALID", "retryable": False}
         ) from None
+    # 정규 PCM이 확보된 다음에 모델을 준비한다. 준비와 탐지는 같은 남은 시간을 사용한다.
     try:
         async with asyncio.timeout(command.remaining_milliseconds / 1000.0):
             if not runtime.ready:
@@ -134,6 +143,7 @@ async def evidence(
         ) from None
 
 
+# 요청이 고른 음성 런타임에서 전사하고 원문·언어·세그먼트를 반환한다. 전사 제공자 실패는 공통 오류로 변환한다.
 @router.post("/transcribe", response_model=SpeechTranscriptionResponse)
 async def transcribe(
     request: Request,

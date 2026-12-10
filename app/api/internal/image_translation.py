@@ -10,6 +10,7 @@ from app.schemas.image_translation import ImageLanguage, ImagePageTranslation
 router = APIRouter(prefix="/image-translation", tags=["Internal Image Translation"])
 
 
+# OCR と翻訳の共通インスタンスを組み合わせ、同じページ処理サービスと並列制限を再利用する。
 @lru_cache(maxsize=1)
 def get_image_translation_service() -> ImageTranslationService:
     """アプリケーションが共有する OCR とテキスト翻訳をページ処理へ接続する。"""

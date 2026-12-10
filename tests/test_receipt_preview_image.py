@@ -14,6 +14,7 @@ from app.schemas.receipt import ReceiptAnalysisMode, ReceiptAnalysisOptions
 from app.services.ocr_service import OCRService
 
 
+# 입력 크기·모드·EXIF 방향대로 테스트 이미지의 실제 인코딩 바이트를 만든다.
 def encoded_image(size, *, orientation=1, mode="RGB", format="JPEG"):
     output = io.BytesIO()
     exif = Image.Exif()
@@ -22,6 +23,7 @@ def encoded_image(size, *, orientation=1, mode="RGB", format="JPEG"):
     return output.getvalue()
 
 
+# 첫 이미지의 크기는 제한하고 금액 복구는 원본 영역으로 한 번 실행해 최종 금액을 유지하는지 확인한다.
 def test_first_pass_is_bounded_and_financial_crop_keeps_original_pixels():
     # 준비: 큰 원본의 금액 누락만 보완하는 실제 서비스 경로.
     original = encoded_image((3000, 4000))
@@ -55,6 +57,8 @@ def test_first_pass_is_bounded_and_financial_crop_keeps_original_pixels():
 
     # 검증: 별도 영역 검출 없이 2회 호출하고 원본과 금융정보를 보존한다.
     assert provider.call_with_image.await_count == 2
+
+    # 호출 횟수를 검사한 뒤 두 호출의 실제 인코딩을 열어 첫 판독용과 원본 복구용의 픽셀을 대조한다.
     first, recovery = [call.kwargs for call in provider.call_with_image.call_args_list]
     with Image.open(io.BytesIO(first["image_bytes"])) as preview:
         assert preview.size == (1800, 2400)
@@ -66,6 +70,7 @@ def test_first_pass_is_bounded_and_financial_crop_keeps_original_pixels():
     assert result.receipts[0].book_amount == Decimal("12.34")
 
 
+# 방향 태그가 다른 큰 사진을 먼저 회전한 뒤 크기를 줄이고 중복 방향 태그를 남기지 않는지 확인한다.
 @pytest.mark.parametrize(
     "orientation,expected", [(6, (1200, 2400)), (8, (1200, 2400)), (3, (2400, 1200))]
 )
@@ -81,6 +86,7 @@ def test_preview_normalizes_rotation_before_resizing(orientation, expected):
         assert mime == "image/jpeg"
 
 
+# 크기가 작은 원본은 확대하거나 다시 인코딩하지 않고 바이트와 MIME을 유지하는지 확인한다.
 def test_small_preview_keeps_exact_original_without_upscaling():
     # 준비 / 실행
     original = encoded_image((100, 200))
@@ -90,6 +96,7 @@ def test_small_preview_keeps_exact_original_without_upscaling():
     assert result == (original, "image/jpeg")
 
 
+# 디코딩한 픽셀 수가 한도를 넘으면 제공자 호출 전에 분석 불가 결과를 반환하는지 확인한다.
 def test_preview_checks_decoded_limit_before_provider(monkeypatch):
     # 준비: 크기 한도를 넘는 입력은 외부로 전송하지 않는다.
     monkeypatch.setattr(settings, "RECEIPT_VISION_MAX_IMAGE_PIXELS", 100)
@@ -110,6 +117,7 @@ def test_preview_checks_decoded_limit_before_provider(monkeypatch):
     assert "ANALYSIS_UNAVAILABLE" in result.warnings
 
 
+# 투명 픽셀이 포함된 이미지를 축소 JPEG로 변환할 때 배경을 흰색으로 합성하는지 확인한다.
 def test_preview_composites_transparency_on_white():
     # 준비 / 실행: 투명 배경을 검정으로 바꾸어 글자를 잃지 않는다.
     output = io.BytesIO()

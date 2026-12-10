@@ -9,6 +9,7 @@ from app.schemas.spending_analysis import SpendingAnalysisRequest
 from tests.test_spending_analysis_breadth import half_year_request, wide_review
 
 
+# 모델의 요청 스키마 항목 수를 넘겨도 실제 제공한 근거라면 결과에 유지하고, 절감 산정에는 현재 기간만 반영하는지 검증한다.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("overflow_stage", ["draft", "review"])
 async def test_half_year_keeps_verified_references_beyond_model_requested_list_sizes(overflow_stage):
@@ -17,7 +18,9 @@ async def test_half_year_keeps_verified_references_beyond_model_requested_list_s
     repeated_purchases = data["transactions"][9:30]
     for index, item in enumerate(repeated_purchases, 1):
         item.update(
-            title="テイクアウトコーヒー", storeName=f"試験売店 {index}", category="食費",
+            title="テイクアウトコーヒー",
+            storeName=f"試験売店 {index}",
+            category="食費",
             memo="自宅から持参できる日の追加ドリンク",
         )
     data["historicalTransactions"] = [
@@ -26,13 +29,17 @@ async def test_half_year_keeps_verified_references_beyond_model_requested_list_s
         for index in range(1, 32)
     ]
     request = SpendingAnalysisRequest.model_validate(data)
+
+    # 현재·과거 원장을 고정하고 각각의 합법적인 근거를 초안 또는 검토 응답에 넣는다.
     current_refs = [item["refId"] for item in repeated_purchases]
     historical_refs = [item["refId"] for item in data["historicalTransactions"]]
     wide = wide_review()
     finding = wide["findings"][1]
     finding.update(
         observation="持参できる日の追加ドリンクとしてテイクアウトコーヒーを購入した記録が複数あります。(tx-10)",
-        evidenceRefs=current_refs, targetRefs=current_refs, historicalRefs=historical_refs,
+        evidenceRefs=current_refs,
+        targetRefs=current_refs,
+        historicalRefs=historical_refs,
         estimateKind="DRINK_REPLACEMENT",
     )
     wide["findings"] = [finding]
@@ -59,6 +66,7 @@ async def test_half_year_keeps_verified_references_beyond_model_requested_list_s
         assert fields["historicalRefs"]["maxItems"] == 30
 
 
+# 반년치 초안의 아홉 번째 제안에 반복 근거가 없으면 해당 제안만 제외하고 나머지 여덟 근거를 유지하는지 확인한다.
 @pytest.mark.asyncio
 async def test_half_year_excludes_an_unsubstantiated_ninth_finding_without_losing_eight_valid_ones():
     # 준비: 실제 기록이 한 번뿐인 아홉 번째 제안을 두 응답에 모두 포함한다.
@@ -66,7 +74,9 @@ async def test_half_year_excludes_an_unsubstantiated_ninth_finding_without_losin
     last = deepcopy(ordered["findings"][0])
     last.update(
         observation="品目不明のカード明細が一日分だけあります。この一回の記録では同じ選択の繰り返しは分かりません。 (tx-10)",
-        evidenceRefs=["tx-10"], targetRefs=[], estimateKind="NONE",
+        evidenceRefs=["tx-10"],
+        targetRefs=[],
+        estimateKind="NONE",
     )
     ordered["findings"].append(last)
     provider = AsyncMock()

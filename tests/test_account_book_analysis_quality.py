@@ -21,6 +21,7 @@ _CORPUS = json.loads(_FIXTURE_PATH.read_text(encoding="utf-8"))
 _CASES = {item["id"]: item for item in _CORPUS["cases"]}
 
 
+# 고정 사례의 요청을 복사한다. 다른 사례를 상속하면 기반 요청을 먼저 만들고 지정한 변경값만 적용한다.
 def _request(case_id: str) -> dict[str, Any]:
     case = _CASES[case_id]
     if "inheritsRequestFrom" not in case:
@@ -30,6 +31,7 @@ def _request(case_id: str) -> dict[str, Any]:
     return inherited
 
 
+# 운영의 그룹 로직과 독립적으로 고정 자료의 기대 그룹·금액을 계산해 결과 비교에 사용한다.
 def _expected_corpus_purchase_units(
     case_id: str, source: dict[str, Any]
 ) -> list[dict[str, Any]]:
@@ -66,19 +68,24 @@ def _expected_corpus_purchase_units(
 class _RecordedProvider:
     """Only deterministic supplied outputs are returned; no real provider is used."""
 
+    # 호출 순서에 맞춘 합성 응답과 요청 기록을 준비한다.
     def __init__(self, *responses: dict[str, Any]) -> None:
         self.responses = list(responses)
         self.calls: list[dict[str, Any]] = []
 
+    # JSON 요청 내용을 기록하고 지정한 응답을 복사해 반환한다. 예전 고정본에서 비어 있는 분류만 기본값을 채운다.
     async def call(self, *, type_name: str, data: str, schema: dict | None = None) -> Any:
         self.calls.append({"type_name": type_name, "data": json.loads(data), "schema": schema})
         response = deepcopy(self.responses[len(self.calls) - 1])
+
+        # 테스트 간에 같은 고정본을 공유하므로 복사한 결과에만 누락된 분류를 채운다.
         for finding in response.get("findings", []):
             finding.setdefault("reviewDisposition", "REVIEW")
             finding.setdefault("reviewPattern", "REPEAT_PURCHASE" if len(finding.get("evidenceTransactionRefs", [])) > 1 else "ITEM_REVIEW")
         return response
 
 
+# 고정 사례의 결과와 모델 요청을 함께 검사해 구매 근거·문맥·정밀한 합계가 양방향에서 보존되는지 확인한다.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case_id", list(_CASES))
 async def test_quality_corpus_preserves_purchase_level_evidence_and_context(case_id: str) -> None:
@@ -114,6 +121,7 @@ async def test_quality_corpus_preserves_purchase_level_evidence_and_context(case
     assert all(isinstance(item["amount"], str) for item in sent["transactions"])
 
 
+# 원본 거래와 연결되지 않거나 중복된 추천은 서비스가 502로 처리하고 한 번의 합성 호출에서 종료하는지 확인한다.
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "defect",
@@ -138,6 +146,8 @@ async def test_ungrounded_recommendations_fail_without_automatic_generation_retr
         finding["reason"] = "고급 커피 머신을 여러 번 구매한 것으로 보이므로 반복 구매의 필요성을 점검하고 같은 물건을 다시 구매하기 전에 보유 물품을 확인하는 편이 좋겠습니다."
     else:
         invalid["findings"].append(deepcopy(finding))
+
+    # 오류를 하나만 주입한 뒤 제공자 대역에 넣어 서비스가 수신 결과 검증에서 실패하도록 한다.
     provider = _RecordedProvider(invalid)
     service = SpendingAnalysisService(cast(TextGenerationProvider, provider))
 
@@ -151,6 +161,7 @@ async def test_ungrounded_recommendations_fail_without_automatic_generation_retr
     assert len(provider.calls) == 1
 
 
+# 모델 초안이 계산한 금액이나 거래 세부 객체를 공개 입력으로 받지 않고 오류를 반환하는지 확인한다.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("invented_field", ["savingsAmount", "evidenceAmount", "evidenceTransactions"])
 async def test_model_cannot_supply_unverified_money_or_transaction_objects(invented_field: str) -> None:
@@ -170,6 +181,7 @@ async def test_model_cannot_supply_unverified_money_or_transaction_objects(inven
     assert len(provider.calls) == 1
 
 
+# 재분석에서 구매 사실과 묶음은 유지하고 새 구매 목적만 공급자에게 전달해 수정 응답을 노출하는지 확인한다.
 @pytest.mark.asyncio
 async def test_comment_reanalysis_sends_new_purpose_with_the_same_purchases() -> None:
     # 준비: 두 선물이라는 설명이 추가된 시나리오와 검토용 예시 응답을 준비한다.
@@ -194,6 +206,7 @@ async def test_comment_reanalysis_sends_new_purpose_with_the_same_purchases() ->
     assert first.summary != second.summary
 
 
+# 진행 중인 연도에는 이전 기간 비교 가능 여부와 일부 거래 범위, 요청 전체 합계를 각각 공급자에 보존하는지 확인한다.
 @pytest.mark.asyncio
 async def test_partial_current_year_retains_comparison_and_coverage_qualifications() -> None:
     # 준비: 진행 중인 연도·부분 표본을 전년도 전체 금액과 잘못 비교하지 않도록 문맥을 보존한다.
@@ -216,6 +229,7 @@ async def test_partial_current_year_retains_comparison_and_coverage_qualificatio
     assert [item["amount"] for item in sent["transactions"]] == ["6000", "7000"]
 
 
+# 큰 십진 금액이 모델 입력에서도 통화 자릿수와 함께 정확한 문자열로 전달되는지 확인한다.
 @pytest.mark.asyncio
 async def test_large_decimal_expense_is_not_rounded_in_provider_payload() -> None:
     # 준비

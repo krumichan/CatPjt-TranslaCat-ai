@@ -31,12 +31,14 @@ SAFE_RATE_HEADERS = frozenset(
 )
 
 
+# 공급자 응답에서 텍스트를 꺼낸다. 구조화 응답으로 지정했으면 중복 객체 키나 JSON에 없는 수치를 허용하지 않는다.
 def decode_profile_response(response: Any, *, structured: bool) -> Any:
     # 기존 LL/CHAT decoder 계약은 유지한다. 별도 profile의 JSON만 중복 키를 엄격히 거부한다.
     text = decode_response(response, structured=False)
     if not structured:
         return text
 
+    # JSON이 같은 키의 이전 값을 덮어쓰기 전에 원래 키-값 쌍을 확인한다.
     def unique_object(pairs):
         result = {}
         for key, value in pairs:
@@ -62,6 +64,7 @@ class ProfileExecutor:
     def __init__(self, service: OpenAIService):
         self.service = service
 
+    # 허용 목록의 프로필로 한 번 스트리밍을 실행한다. 닫힌 필드를 순서대로 내보내고 마지막 전체 객체와 일치하는지 검증한다.
     async def stream(
         self, *, command: ModelProfileExecutionRequest, parent_trace_id: str | None
     ) -> AsyncIterator[dict[str, Any]]:
@@ -80,6 +83,8 @@ class ProfileExecutor:
             or schema.get("additionalProperties") is not False
         ):
             raise ProgressiveFieldError("PROGRESSIVE_SCHEMA_INVALID")
+
+        # 키 순서와 닫힌 객체 계약이 맞는 경우에만 스트리밍 파서를 만들고 공급자 요청을 준비한다.
         parser = ProgressiveFields(required, recover_holes=True)
         text_config = build_explicit_text_config(
             schema=command.response_schema,
@@ -119,6 +124,8 @@ class ProfileExecutor:
                     except ProgressiveFieldError as error:
                         fields = parser.drain_salvage()
                         failure = error
+
+                    # 같은 조각에서 오류가 날 때도 먼저 닫힌 필드와 누락 표시를 순서대로 전달한 뒤 오류를 전파한다.
                     for key, value in fields:
                         yield {
                             "type": "field",
@@ -144,6 +151,8 @@ class ProfileExecutor:
                     reason_code="PROGRESSIVE_PROVIDER_INCOMPLETE",
                     retryable=False,
                 )
+
+            # 완료 이벤트가 있어야 최종 응답으로 판정한다. 전체 본문도 이미 보낸 필드와 대조한다.
             output = decode_profile_response(completed, structured=True)
             parser.complete(output)
             usage = completed.usage
@@ -172,6 +181,7 @@ class ProfileExecutor:
         finally:
             await stream.close()
 
+    # 허용 프로필과 남은 기한으로 한 번 실행한다. 검증한 결과와 토큰·지연 및 허용한 한도 헤더를 반환한다.
     async def execute(
         self, *, command: ModelProfileExecutionRequest, parent_trace_id: str | None
     ) -> dict:
@@ -202,6 +212,8 @@ class ProfileExecutor:
             service_tier="default",
             extra_headers=headers,
         )
+
+        # 전송이 끝난 시점까지를 공급자 시간으로 기록하고 이후 본문 검증 시간을 따로 잰다.
         response = raw.parse()
         provider_ms = (time.monotonic() - started) * 1000
 

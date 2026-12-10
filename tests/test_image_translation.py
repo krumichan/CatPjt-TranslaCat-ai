@@ -16,11 +16,12 @@ from app.services.ocr_service import OCRDocument, OCRLine, OCRService
 
 
 class _Ocr:
+    # タイルごとの固定 OCR 結果を実行順に積み、入力サイズとモデルの照合に使う記録を用意する。
     def __init__(self, *documents: OCRDocument | Exception) -> None:
         self.documents = deque(documents)
         self.calls: list[tuple[tuple[int, int], str, str]] = []
 
-    # タイルサイズとモデル指定を記録し、順番どおりに固定結果を返す。
+    # 画像サイズ・言語・モデル指定を記録して次の固定結果を返す。例外が指定されていればそのまま伝える。
     async def extract_document_from_image(
         self, image: Image.Image, *, ocr_language: str, ocr_version: str
     ) -> OCRDocument:
@@ -32,11 +33,12 @@ class _Ocr:
 
 
 class _Translation:
+    # 指定された回だけ失敗する翻訳の代替実装を用意する。0 の場合はどの回も失敗させない。
     def __init__(self, fail_at: int = 0) -> None:
         self.fail_at = fail_at
         self.calls: list[tuple[list[str], str]] = []
 
-    # 翻訳順を記録し、指定された一回だけを失敗させる。
+    # 入力順と翻訳種別を記録し、各入力と対応する固定翻訳を返す。指定された回は一括処理の例外を送る。
     async def translate_batch(self, texts: list[str], type_name: str) -> list[str]:
         self.calls.append((texts, type_name))
         if len(self.calls) == self.fail_at:
@@ -61,7 +63,7 @@ def _line(text: str, left: float, top: float, right: float, bottom: float) -> OC
     return OCRLine(text, [[left, bottom], [right, bottom], [right, top], [left, top]], 0.97)
 
 
-# FastAPI の multipart・JSON 契約は実際の Router を通過させる。
+# 指定サービスを注入した ASGI クライアントを返す。multipart と JSON は実際のルーターで処理する。
 def _api(service: ImageTranslationService) -> TestClient:
     app = FastAPI()
     app.include_router(router, prefix="/internal/v1")
@@ -106,10 +108,10 @@ def test_image_page_route_returns_oriented_coordinates_and_camel_case() -> None:
     }
 
 
-# 隣接タイルの分割された認識だけを統合し、別の位置で繰り返す台詞を保持する。
+# 隣接タイルで重複する同じ領域を統合し、離れた位置で繰り返す台詞とページ上の座標を保持するか確認する。
 @pytest.mark.asyncio
 async def test_long_page_merges_seam_and_keeps_distant_repeated_text() -> None:
-    # 準備: 2048px の境界に全文と切断された断片を配置する。
+    # 一枚目の末尾に断片、二枚目の重なりに全文を配置する。離れた同文も加えて位置による判定を検証する。
     ocr = _Ocr(
         OCRDocument([_line("また会おう", 10, 1990, 90, 2048)]),
         OCRDocument([
@@ -130,7 +132,7 @@ async def test_long_page_merges_seam_and_keeps_distant_repeated_text() -> None:
     assert [region.source_text for region in result.segments] == ["また会おうね", "また会おうね"]
 
 
-# 認識できた部分を維持し、座標の欠損を空ページと区別する。
+# 座標が欠けた領域を失敗として扱い、座標を確定できた領域の翻訳は引き続き返すか確認する。
 @pytest.mark.asyncio
 async def test_page_with_invalid_polygon_retains_confirmed_region() -> None:
     # 準備: 同じ OCR 結果に有効な領域と失われた領域を含める。
@@ -147,10 +149,10 @@ async def test_page_with_invalid_polygon_retains_confirmed_region() -> None:
     assert [segment.translated_text for segment in result.segments] == ["Translated Some text"]
 
 
-# Provider の一部失敗で先に成功した翻訳や領域順序が失われないことを確認する。
+# 二回目の翻訳で失敗しても、先に確定した訳文と領域順を保持し、失敗した箇所を要確認にするか検証する。
 @pytest.mark.asyncio
 async def test_translation_failure_preserves_earlier_batch() -> None:
-    # 準備: 21 領域を作り、二つ目の翻訳単位で失敗させる。
+    # 上限を一件超える領域を用意し、最初のバッチを成功させた後、二つ目のバッチだけ失敗させる。
     ocr = _Ocr(OCRDocument([
         _line(f"Line {index}", 8, index * 13, 60, index * 13 + 5)
         for index in range(21)
@@ -197,7 +199,7 @@ def test_route_distinguishes_empty_page_invalid_input_and_ocr_outage() -> None:
     assert not translation.calls
 
 
-# 領収書のリサイズ設定を越えるタイルでも、OCR に渡す寸法と原点を変えない。
+# 画像アダプターが OCR に渡す画素寸法と座標を変えず、一時画像も処理後に削除するか確認する。
 @pytest.mark.asyncio
 async def test_shared_ocr_image_adapter_does_not_resize(monkeypatch: pytest.MonkeyPatch) -> None:
     # 準備: エンジン生成を置き換え、ファイル化された実画素を実行時に確認する。
@@ -205,10 +207,12 @@ async def test_shared_ocr_image_adapter_does_not_resize(monkeypatch: pytest.Monk
     file_paths: list[Path] = []
     calls: list[tuple[str, str | None]] = []
 
+    # 実モデルを読み込まず、呼び出し側から渡った言語と OCR バージョンを記録する。
     async def get_model(language: str, *, ocr_version: str | None = None) -> object:
         calls.append((language, ocr_version))
         return object()
 
+    # 一時画像を開いて寸法と形式を確認し、元の画素空間にある固定領域を返す。
     def extract(_: Any, path: str) -> OCRDocument:
         file_paths.append(Path(path))
         with Image.open(path) as image:

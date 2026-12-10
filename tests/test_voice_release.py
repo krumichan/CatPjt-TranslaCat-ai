@@ -7,6 +7,7 @@ import pytest
 from scripts.check_voice_release import verify_voice_idle, verify_voice_release
 
 
+# 종료 준비 검사가 활성 스트림 정수 0을 확인했을 때만 통과하고, 값의 타입이 다르거나 누락된 응답은 거절하는지 확인한다.
 @pytest.mark.parametrize("state,accepted", [
     ({"activeStreams": 0}, True),
     ({"activeStreams": 1}, False),
@@ -47,6 +48,7 @@ def production_preview(monkeypatch):
     monkeypatch.setenv("AI_VOICE_REALTIME_PREVIEW_ENABLED", "true")
 
 
+# 미리보기 설정이 누락되거나 꺼져 있으면 준비 상태 조회를 보내기 전에 실패하는지 확인한다.
 @pytest.mark.parametrize("enabled", ["", "false"])
 def test_release_rejects_missing_preview_without_http(monkeypatch, enabled):
     # 준비
@@ -70,6 +72,7 @@ def test_release_rejects_unapproved_provider_without_http(monkeypatch, provider)
         request.assert_not_called()
 
 
+# 음성 배포에 필요한 준비 상태·허용 여부·실제 STT 모델을 함께 확인하고, 로컬 조회에 인증 헤더와 3초 제한을 쓰는지 검증한다.
 @pytest.mark.parametrize(
     "state,accepted",
     [
@@ -101,6 +104,7 @@ def test_release_verifies_effective_authenticated_readiness(monkeypatch, state, 
         assert kwargs["timeout"] == 3
 
 
+# 서비스 키와 모델 키의 누락을 각각 재현해, 어느 경우에도 준비 상태 요청을 보내지 않는지 확인한다.
 @pytest.mark.parametrize("missing", ["SERVER_API_KEY", "OPENAI_API_KEY"])
 def test_release_missing_credentials_does_not_send_request(monkeypatch, missing):
     # 준비

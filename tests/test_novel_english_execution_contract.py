@@ -30,6 +30,7 @@ SCHEMA = {
 }
 
 
+# 대상 언어를 담은 공통 소설 요청을 만든다. 기본 실행과 프로필 실행에 맞는 모델 지정 필드만 각각 추가한다.
 def command(endpoint, target):
     language = "English" if target == "en" else "Korean"
     body = {
@@ -47,6 +48,8 @@ def command(endpoint, target):
         "schemaName": "novel_translation",
         "strict": True,
     }
+
+    # 공통 번역 입력을 완성한 뒤 엔드포인트에서 요구하는 모델 선택 형태를 적용한다.
     if endpoint == "execute":
         body.update(tier="LUNA", reasoningEffort="none", verbosity="low")
     else:
@@ -55,21 +58,25 @@ def command(endpoint, target):
 
 
 class SyntheticStream:
+    # 고정 SDK 응답과 초기 스트림 종료 상태를 보관한다.
     def __init__(self, response):
         self.response = response
         self.closed = False
 
+    # 응답 텍스트를 두 델타로 나눠 보낸 뒤 같은 응답의 완료 이벤트를 발행한다.
     async def __aiter__(self):
         text = self.response.output_text
         for part in (text[:len(text) // 2], text[len(text) // 2:]):
             yield SimpleNamespace(type="response.output_text.delta", delta=part)
         yield SimpleNamespace(type="response.completed", response=self.response)
 
+    # 어댑터가 스트림을 닫았음을 테스트가 확인할 수 있도록 상태를 바꾼다.
     async def close(self):
         self.closed = True
 
 
 class SyntheticSdk:
+    # 호출 인수, 반환할 합성 출력, 옵션과 종료할 스트림을 따로 추적하는 SDK 대역을 만든다.
     def __init__(self):
         self.outputs = []
         self.calls = []
@@ -81,10 +88,12 @@ class SyntheticSdk:
             with_raw_response=SimpleNamespace(create=AsyncMock(side_effect=self.create_raw)),
         )
 
+    # 이 호출의 기한과 재시도 옵션을 기록하고 같은 SDK 대역을 반환한다.
     def with_options(self, **kwargs):
         self.options.append(kwargs)
         return self
 
+    # 호출을 기록하고 지정된 오류가 있으면 먼저 전달한다. 그 외에는 대기 중인 결과를 하나 소비한다.
     def response(self, kwargs):
         self.calls.append(kwargs)
         if self.failure is not None:
@@ -100,6 +109,7 @@ class SyntheticSdk:
             ),
         )
 
+    # 현재 요청의 고정 응답을 만들고 스트림 플래그에 따라 델타를 내는 대역을 반환한다.
     async def create(self, **kwargs):
         response = self.response(kwargs)
         if kwargs.get("stream"):
@@ -108,11 +118,13 @@ class SyntheticSdk:
             return stream
         return response
 
+    # 고정 요청 ID와 파싱된 결과를 읽을 수 있는 SDK 원본 응답 모양을 만든다.
     async def create_raw(self, **kwargs):
         response = self.response(kwargs)
         return SimpleNamespace(parse=lambda: response, headers={"x-request-id": "synthetic"})
 
 
+# 실제 라우트와 실행기에 합성 SDK를 주입해 클라이언트를 제공한다. 검증 후 의존성 설정을 복구한다.
 @pytest.fixture
 def harness(monkeypatch):
     # 준비: 실제 route·DTO·executor는 사용하고 SDK의 네트워크 진입만 합성 구현으로 바꾼다.
@@ -135,11 +147,16 @@ def harness(monkeypatch):
         app.dependency_overrides.pop(get_profile_executor, None)
 
 
+# ASGI 합성 응답에서 SSE 데이터 행을 골라 JSON 이벤트를 수신 순서대로 반환한다.
 def events(response):
-    return [json.loads(line.removeprefix("data: ")) for line in response.text.splitlines()
-            if line.startswith("data: ")]
+    return [
+        json.loads(line.removeprefix("data: "))
+        for line in response.text.splitlines()
+        if line.startswith("data: ")
+    ]
 
 
+# 세 실행 경로에서 영어·한국어·영어를 연속 처리해 언어 설정이 다른 요청으로 넘어가지 않고 문장 ID·부호·스키마가 유지되는지 확인한다.
 @pytest.mark.parametrize("endpoint", ENDPOINTS)
 def test_novel_english_and_korean_requests_preserve_opaque_contract_without_cross_language_state(
     harness, endpoint,
@@ -179,6 +196,7 @@ def test_novel_english_and_korean_requests_preserve_opaque_contract_without_cros
                           else EXECUTION_PROFILES["luna-6-none-v1"].model)
         assert sent["model"] == expected_model
 
+    # 각 언어 요청의 개별 결과를 확인한 뒤 전체 SDK 횟수, 기한, 스트림 종료를 확인한다.
     assert len(sdk.calls) == len(targets)
     assert all(0 < option["timeout"] <= 30 for option in sdk.options)
     if endpoint != "execute":
@@ -186,6 +204,7 @@ def test_novel_english_and_korean_requests_preserve_opaque_contract_without_cros
     assert all(stream.closed for stream in sdk.streams)
 
 
+# 영어 번역 거절을 일반 응답과 SSE의 각 오류 계약으로 전달하고 원인 원문이나 새 모델 호출을 만들지 않는지 확인한다.
 @pytest.mark.parametrize("endpoint", ENDPOINTS)
 def test_novel_english_refusal_remains_failure_without_hidden_retry(harness, endpoint):
     # 준비
@@ -210,6 +229,7 @@ def test_novel_english_refusal_remains_failure_without_hidden_retry(harness, end
     assert "Synthetic private provider body" not in response.text
 
 
+# 영어 목표가 지정돼도 한 요청에서 허용한 모델 호출 수를 늘릴 수 없으며 초과 시 공급자를 실행하지 않는지 확인한다.
 @pytest.mark.parametrize("endpoint", ENDPOINTS)
 def test_novel_english_cannot_expand_provider_call_budget(harness, endpoint):
     # 준비

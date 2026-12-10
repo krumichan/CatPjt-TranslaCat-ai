@@ -61,6 +61,7 @@ class FasterWhisperVoiceSttProvider:
     def partial_available(self) -> bool:
         return self.runtime.partial_available
 
+    # 자동 또는 지정 언어로 PCM을 인식한다. 임시·확정 우선순위를 보존하고 큐·런타임 오류는 음성 오류로 변환한다.
     async def transcribe_pcm(
         self,
         pcm_bytes: bytes,
@@ -102,6 +103,7 @@ class FasterWhisperVoiceSttProvider:
                 retryable=True,
             ) from exc
 
+        # 런타임이 준 구간 확률을 집계하고 무발화 기준을 넘는 결과의 원문을 비운다.
         no_speech_values = [
             segment.no_speech_probability
             for segment in result.segments

@@ -14,6 +14,7 @@ class LocalConfigurationError(Exception):
     pass
 
 
+# UTF-8 로컬 설정의 이름 중복과 구문을 검사한 뒤 키를 대문자로 정리해 반환한다. 형식 오류의 메시지에 원래 값을 넣지 않는다.
 def _read_configuration(path: Path) -> dict[str, str | None]:
     # 파싱 오류에 원문을 포함하지 않으며 중복 이름의 조용한 마지막 값 우선을 막는다.
     raw = path.read_bytes()
@@ -21,6 +22,8 @@ def _read_configuration(path: Path) -> dict[str, str | None]:
         raise LocalConfigurationError(
             "AI environment file must be UTF-8 without BOM, at most 1 MiB"
         )
+
+    # 파일 크기와 BOM을 먼저 확인한 뒤 각 설정을 검사한다. 중복 키가 최종 딕셔너리에서 사라지기 전에 오류로 처리한다.
     text = raw.decode("utf-8", errors="strict")
     seen: set[str] = set()
     for binding in parse_stream(io.StringIO(text)):
@@ -35,6 +38,7 @@ def _read_configuration(path: Path) -> dict[str, str | None]:
     return {name.upper(): value for name, value in dotenv_values(stream=io.StringIO(text)).items()}
 
 
+# 로컬 Development에서 선택한 Chat 키와 선택적 공급자 설정을 검증하고 현재 프로세스 환경에 적용한다. 반환에는 경로와 상태만 담는다.
 def prepare_environment(
     environment_file: Path,
     api_key_file: Path,
@@ -51,6 +55,8 @@ def prepare_environment(
     for path in (environment_file, api_key_file):
         if not path.is_absolute() or not path.is_file():
             raise LocalConfigurationError("AI local launch requires existing absolute file paths")
+
+    # 실행 모드와 절대 경로를 먼저 검증한 뒤 설정 및 키를 읽어서 값과 바이트 형식을 확인한다.
     supplied = _read_configuration(environment_file)
     raw_key = api_key_file.read_bytes()
     if not 32 <= len(raw_key) <= 4096 or any(
@@ -134,6 +140,7 @@ def prepare_environment(
     }
 
 
+# CLI 인자를 검증하고 선택된 로컬 AI 앱을 기동하거나 설정만 검사한다. 입력 오류는 비공개 값 없이 알리고 종료 코드 2를 반환한다.
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Start the actual AI service with a dedicated local Chat credential"
@@ -176,6 +183,8 @@ def main() -> int:
             os.environ["TRANSLACAT_TEST_RUNTIME_DIRECTORY"] = str(args.artifact_directory)
             os.environ["AI_VOICE_WARM_UP"] = "false"
             os.environ["OCR_WARM_UP"] = "false"
+
+        # 실행 모드에 필요한 환경을 모두 정한 뒤 애플리케이션 설정을 로드한다. 가져오기 시점에 초기 설정값을 읽는 순서를 보존한다.
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         from app.core.chat_auth import validate_chat_auth_configuration
         from app.core.config import settings
@@ -207,6 +216,7 @@ def main() -> int:
         )
         return 2
 
+    # 설정 검증에 성공한 경우에만 로컬 주소로 실제 또는 합성 앱을 기동한다.
     if not args.validate_only:
         import uvicorn
 

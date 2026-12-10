@@ -21,6 +21,7 @@ NAME = re.search(r'^CONTAINER="([^"]+)"', SCRIPT.read_text(encoding="utf-8"), re
 SHA = "1" * 40
 
 
+# Windows 드라이브와 일반 절대 경로를 Bash에서 사용할 수 있는 경로로 변환한다.
 def _bash_path(path: Path) -> str:
     # Git Bash의 PATH는 드라이브 콜론을 구분자로 해석하므로 POSIX 경로로 전달한다.
     absolute = path.resolve()
@@ -93,6 +94,7 @@ end(99, "unsupported probe call: " + repr(args))
 """
 
 
+# 가짜 Docker·Git·HTTP 실행기로 배포 성공과 복구 경계를 비교한다. 기존 컨테이너 보존이나 임시 환경 정리가 달라지면 실패한다.
 def main() -> None:
     bash = shutil.which("bash")
     if bash is None:
@@ -125,6 +127,8 @@ def main() -> None:
         ("health", False, False),
         ("rollback_start", True, True),
     ]
+
+    # 실패 지점과 이전 컨테이너 상태의 조합을 만들고 사례마다 별도 임시 상태로 검증한다.
     for fault, exists, running in cases:
         with tempfile.TemporaryDirectory(prefix="translacat-release-probe-") as directory:
             root = Path(directory)
@@ -212,8 +216,15 @@ def main() -> None:
                     assert "CRITICAL" in process.stderr and after[NAME]["env"] == "old-env"
                 else:
                     assert after == original, (fault, original, after, process.stderr)
-                if fault in ("checkout", "environment", "voice_environment", "network", "build",
-                             "voice_busy", "voice_state_unavailable"):
+                if fault in (
+                    "checkout",
+                    "environment",
+                    "voice_environment",
+                    "network",
+                    "build",
+                    "voice_busy",
+                    "voice_state_unavailable"
+                ):
                     assert not any(call[:2] == ["docker", "stop"] for call in calls), (fault, calls)
                 if fault in ("voice_busy", "voice_state_unavailable"):
                     assert not any(call[0] == "docker" and call[1] in

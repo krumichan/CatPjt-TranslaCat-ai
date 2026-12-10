@@ -7,6 +7,7 @@ from app.common.collection_utils import chunk_list
 
 
 class TranslationService:
+    # 번역 공급자·배치 최대 크기·동시 실행 한도를 구성한다. 하나의 세마포어를 단일과 배치 호출에서 공유한다.
     def __init__(
         self,
         provider: TextGenerationProvider,
@@ -23,6 +24,7 @@ class TranslationService:
             result = await self.provider.call(type_name=type_name, data=text, schema=None)
         return self._validate_single_result(result)
 
+    # 입력을 정해진 크기로 나눠 번역한 뒤 원래 순서로 연결한다. 조각이 실패하면 남은 작업을 정리하고 예외를 전파한다.
     async def translate_batch(self, texts: list[str], type_name: str) -> list[str]:
         if not texts:
             return []
@@ -42,11 +44,13 @@ class TranslationService:
             raise
         return [item for chunk in results for item in chunk]
 
+    # 한 문장은 기존 단일 호출을 재사용하고 여러 문장은 배열로 요청한다. 입력마다 비어 있지 않은 문자열이 있어야 한다.
     async def _translate_chunk(self, type_name: str, chunk: list[str]) -> list[str]:
         # 기존 단일 항목 Provider 입력 형식은 보존한다.
         if len(chunk) == 1:
             return [await self.translate_single(chunk[0], type_name)]
 
+        # 다중 입력에서는 배열 응답을 지정한다. 조각별 슬롯을 확보하고 난 뒤에만 같은 배열을 전송한다.
         schema = {"type": "ARRAY", "items": {"type": "STRING"}}
         async with self.semaphore:
             result = await self.provider.call(

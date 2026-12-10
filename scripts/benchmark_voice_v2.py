@@ -26,6 +26,7 @@ class RunResult:
     translation_version: str | None
 
 
+# 지정 WebSocket에 음성 프레임 한 세트를 보내고 최초 부분 결과·최종 완료 지연과 모델 버전을 반환한다. 준비·수신 오류는 호출자에게 전달한다.
 async def run_once(
     *,
     url: str,
@@ -42,6 +43,7 @@ async def run_once(
     if len(pcm_bytes) % bytes_per_frame != 0:
         raise ValueError("PCM fixture byte length must be an exact multiple of one frame")
 
+    # PCM 크기를 먼저 확인해 불완전한 프레임이 새 스트림에 전달되지 않게 한다.
     session_id = str(uuid4())
     stream_open = {
         "type": "STREAM_OPEN",
@@ -82,6 +84,7 @@ async def run_once(
         first_partial_at: float | None = None
         completed_event: dict[str, Any] | None = None
 
+        # 송신 중 동시에 수신하며 최초 부분 결과의 시각과 완료 이벤트를 기록한다. 실패 이벤트는 오류를 전달한다.
         async def receive_completed() -> None:
             nonlocal first_partial_at, completed_event
             while completed_event is None:
@@ -95,12 +98,14 @@ async def run_once(
                 elif event_type == "VOICE_PIPELINE_COMPLETED":
                     completed_event = event
 
+        # 준비 응답이 온 뒤 송신과 수신을 겹쳐 실제 프레임 전송 동안 중간 결과를 관측한다.
         receiver = asyncio.create_task(receive_completed())
         frame_seconds = frame_duration_ms / 1000
         for offset in range(0, len(pcm_bytes), bytes_per_frame):
             await websocket.send(pcm_bytes[offset : offset + bytes_per_frame])
             await asyncio.sleep(frame_seconds)
 
+        # 유음 프레임 전송 직후를 발화 종료 기준으로 잡고 판정을 위해 필요한 무음 프레임을 덧붙인다.
         speech_ended_at = time.perf_counter()
         silence_frame = bytes(bytes_per_frame)
         silence_frames = math.ceil(endpointing_silence_ms / frame_duration_ms)
@@ -118,6 +123,7 @@ async def run_once(
             if event.get("type") == "STREAM_CLOSED":
                 break
 
+        # 스트림 종료를 확인한 뒤 클라이언트 관측 지연과 서버가 보낸 계측·버전을 따로 반환한다.
         latency = completed_event.get("latency") or {}
         model = completed_event.get("model") or {}
         return RunResult(
@@ -131,6 +137,7 @@ async def run_once(
         )
 
 
+# 주어진 PCM 입력과 실행 옵션으로 병렬 묶음을 반복 측정하고 환경·지연 백분위·개별 결과를 반환한다.
 async def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
     api_key = os.environ.get("VOICE_BENCHMARK_API_KEY", "")
     if not api_key:
@@ -139,6 +146,7 @@ async def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
     if not pcm_bytes:
         raise ValueError("PCM fixture is empty")
 
+    # 각 반복은 지정한 수의 독립 스트림을 동시에 실행하며 묶음이 끝난 뒤 다음 반복을 시작한다.
     results: list[RunResult] = []
     for _ in range(args.iterations):
         batch = await asyncio.gather(
@@ -159,6 +167,7 @@ async def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
         )
         results.extend(batch)
 
+    # 부분 이벤트가 없었던 실행도 완료 지연에 포함한다. 부분 지연의 집계에는 실제 관측만 넣는다.
     partial_values = [
         result.first_partial_ms for result in results if result.first_partial_ms is not None
     ]
@@ -184,6 +193,7 @@ async def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
+# 관측 지연을 정렬하고 건수·중앙값·상위 백분위·평균을 계산한다. 관측이 없으면 수치 필드는 None이다.
 def summarize(values: list[float]) -> dict[str, float | int | None]:
     if not values:
         return {"count": 0, "p50": None, "p95": None, "p99": None, "mean": None}
@@ -197,6 +207,7 @@ def summarize(values: list[float]) -> dict[str, float | int | None]:
     }
 
 
+# 정렬된 데이터의 지정 백분위를 선형 보간해 반환한다. 입력이 비거나 백분위가 범위를 벗어나면 오류를 전달한다.
 def percentile(ordered_values: list[float], quantile: float) -> float:
     if not ordered_values:
         raise ValueError("At least one value is required")
@@ -213,6 +224,7 @@ def percentile(ordered_values: list[float], quantile: float) -> float:
     return ordered_values[lower_index] * (1 - weight) + ordered_values[upper_index] * weight
 
 
+# 벤치마크의 입력 파일·목표 언어·지연·병렬 옵션을 읽고 프레임 규격과 반복 범위를 검증한다.
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Benchmark Voice Translation V2 over its internal WebSocket",

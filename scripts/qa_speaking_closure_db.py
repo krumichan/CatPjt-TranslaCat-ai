@@ -14,6 +14,7 @@ from scripts.qa_campaign_budget import atomic_json
 from scripts.qa_campaign_integration import _owned_manifest, _qa_mysql_query
 
 
+# 소유한 QA DB에서 지정 세션과 모드의 평가 근거를 읽고 보고서를 저장한다. 전사 본문은 포함하지 않고 지문만 사용한다.
 def snapshot(campaign: Path, session_id: int, mode: str) -> dict:
     if type(session_id) is not int or session_id <= 0 or mode not in {"READ_ALOUD", "FREE"}:
         raise ValueError("Exact positive owned Speaking session and mode required")
@@ -34,6 +35,8 @@ def snapshot(campaign: Path, session_id: int, mode: str) -> dict:
     fields = raw.split("\t")
     if len(fields) != 6 or int(fields[0]) != session_id or fields[1] != mode:
         raise ValueError("Speaking session/Google owner mismatch")
+
+    # 세션의 소유자와 모드가 맞는지 확인한 뒤 해당 세션의 턴과 전사 지문을 읽는다.
     turns_raw = _qa_mysql_query(
         manifest,
         private,
@@ -64,6 +67,8 @@ def snapshot(campaign: Path, session_id: int, mode: str) -> dict:
         for row in turns_raw.splitlines()
         if row
     ]
+
+    # 낭독 전용 문항 평가가 있을 때만 행을 읽고, 전 모드에 공통인 전체 세션 평가와 구분한다.
     evaluations_raw = (
         _qa_mysql_query(
             manifest,
@@ -90,6 +95,8 @@ def snapshot(campaign: Path, session_id: int, mode: str) -> dict:
         for row in evaluations_raw.splitlines()
         if row
     ]
+
+    # 낭독 평가를 확인한 뒤 세션 전체의 평가 상태와 적격성, 세부 지표를 따로 읽는다.
     whole = _qa_mysql_query(
         manifest,
         private,
@@ -129,6 +136,8 @@ def snapshot(campaign: Path, session_id: int, mode: str) -> dict:
         for row in metric_raw.splitlines()
         if row
     ]
+
+    # 모든 조회가 끝난 뒤 선택한 세션이 일관되게 참조된 내용을 하나의 출력 보고서에 묶는다.
     report = {
         "sessionId": session_id,
         "mode": mode,
@@ -148,6 +157,7 @@ def snapshot(campaign: Path, session_id: int, mode: str) -> dict:
     return report
 
 
+# 명령행의 QA 캠페인과 세션·모드를 검증해 DB 근거를 저장하고 요약을 표준 출력으로 보낸다.
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--campaign", type=Path, required=True)

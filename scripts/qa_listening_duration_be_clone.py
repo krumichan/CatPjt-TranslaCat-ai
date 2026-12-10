@@ -28,10 +28,12 @@ TARGET_DATE = date(2026, 9, 21)
 PUBLIC_ID = "TC-GA5T-4LRB"
 
 
+# 지정 QA 조회문에서 사용할 UTF-8 문자열 표현을 반환한다.
 def _sql_text(value: str) -> str:
     return "CONVERT(0x" + value.encode("utf-8").hex() + " USING utf8mb4)"
 
 
+# 지정 QA 환경과 보존본의 원본 세트·소유 계정·DB 지문을 읽어 대조한다. 제어된 호출자에게 비공개 연결 입력과 검사 보고서를 반환한다.
 def inspect(
     environment: Path, snapshot: Path
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
@@ -45,6 +47,7 @@ def inspect(
         / "listening-snapshot-5-1789908022437726200.json"
     ):
         raise ValueError("Only preserved owned source snapshot/set admitted")
+    # 허용한 캠페인과 경로가 일치한 뒤에만 비공개 QA 환경과 보존된 문제를 읽는다.
     private = json.loads((environment / "secrets.private.json").read_text(encoding="utf-8"))
     saved = json.loads(snapshot.read_text(encoding="utf-8"))
     rows = saved["items"]
@@ -59,6 +62,8 @@ def inspect(
         or rows[4]["failureReason"] != "AUDIO_TOO_SHORT"
     ):
         raise ValueError("Preserved source set is not the exact 4.45s case")
+
+    # 보존본을 검증한 뒤 현재 DB의 소유 계정과 원본 문제를 조회해 같은 자료인지 대조한다.
     identity = _qa_mysql_query(
         manifest,
         private,
@@ -89,6 +94,8 @@ def inspect(
             raise ValueError("Original item identity/text changed; clone denied")
     if found[4][5] != "1":
         raise ValueError("Source correction budget not reserved")
+
+    # 원본 확인이 끝난 후 대상의 중복을 읽는다. 이 단계에서는 아직 어떠한 복제도 실행하지 않는다.
     destination = _qa_mysql_query(
         manifest,
         private,
@@ -123,6 +130,7 @@ def inspect(
     return manifest, private, report
 
 
+# 지정한 QA 날짜의 새 복제 세트, 문제와 후속 작업을 한 트랜잭션에 만든다. 이미 준비됐거나 대상이 중복이면 시작하지 않는다.
 def prepare(environment: Path, snapshot: Path, output: Path) -> dict[str, Any]:
     if output.exists():
         raise ValueError("One-shot clone artifact already exists")
@@ -131,6 +139,8 @@ def prepare(environment: Path, snapshot: Path, output: Path) -> dict[str, Any]:
         raise ValueError(
             "Only the actual new QA learning day without a conflicting set is admitted"
         )
+
+    # 쓰기 전에 준비 기록을 저장해 오류나 커밋 상태를 잃은 경우 다음 호출이 같은 작업을 반복하지 않게 한다.
     atomic_json(output, {**report, "status": "PREPARING"})
     # All statements share one MySQL connection. Any SQL failure closes it and
     # rolls back; the explicit CAS flag chooses COMMIT only after exact counts.
@@ -193,6 +203,7 @@ SET @qa_finish=IF(@qa_ok=1,'COMMIT','ROLLBACK');
 PREPARE qa_finish FROM @qa_finish; EXECUTE qa_finish; DEALLOCATE PREPARE qa_finish;
 SELECT @qa_ok,@new_set,@new_source,@new_event;
 """
+    # 동일 연결의 트랜잭션이 커밋됐고 세 개의 새 식별자가 유효할 때만 준비 완료로 기록한다.
     try:
         values = _qa_mysql_query(manifest, private, sql).split("\t")
         if len(values) != 4 or values[0] != "1" or any(not x.isdigit() for x in values[1:]):
@@ -211,6 +222,7 @@ SELECT @qa_ok,@new_set,@new_source,@new_event;
     return report
 
 
+# 보존본과 복제 ID를 대조하고 QA 작업 처리와 준비 항목을 읽어 결과 파일에 쓴다.
 def verify(environment: Path, snapshot: Path, output: Path) -> dict[str, Any]:
     manifest, private, original = inspect(environment, snapshot)
     recorded = json.loads(output.read_text(encoding="utf-8"))
@@ -224,6 +236,8 @@ def verify(environment: Path, snapshot: Path, output: Path) -> dict[str, Any]:
     event_id = recorded["newOutboxEventId"]
     if type(set_id) is not int or type(event_id) is not int or set_id <= 5 or event_id <= 0:
         raise ValueError("New DB identities invalid")
+
+    # 원본과 준비 기록이 일치한 뒤 소유한 새 세트와 대응 작업만 조회한다.
     raw = _qa_mysql_query(
         manifest,
         private,
@@ -249,6 +263,8 @@ def verify(environment: Path, snapshot: Path, output: Path) -> dict[str, Any]:
     if len(parts) != 9:
         raise ValueError("New set owner/worker record missing")
     status, physical, completed, total, ready, corrected, event_status, attempts, last_error = parts
+
+    # 문자 복구 이력이 있으면 같은 세트의 추가 작업 상태도 읽어 어느 작업이 실제 완료했는지 판정한다.
     charset_artifact = output.with_name("listening-be-clone-charset-repair.json")
     retry_event_status = None
     if charset_artifact.exists():
@@ -295,6 +311,8 @@ def verify(environment: Path, snapshot: Path, output: Path) -> dict[str, Any]:
             else "BE_NOT_COMPLETE"
         ),
     }
+
+    # 수정 항목이 준비됐을 때만 실제 길이와 음원 존재 여부를 추가 증빙으로 조회한다.
     if int(corrected) == 1:
         correction = _qa_mysql_query(
             manifest,
@@ -345,6 +363,8 @@ def verify(environment: Path, snapshot: Path, output: Path) -> dict[str, Any]:
         for line in sessions.splitlines()
         if line
     ]
+
+    # 아직 준비되지 않았으면 해당 작업의 요청과 원본 항목을 비교해 진행 실패의 근거를 남긴다.
     if result["result"] == "BE_NOT_COMPLETE":
         diagnostic = _qa_mysql_query(
             manifest,
@@ -409,6 +429,7 @@ def verify(environment: Path, snapshot: Path, output: Path) -> dict[str, Any]:
     return result
 
 
+# 소유한 복제에서 문자 인코딩이 달라 사전 검사가 실패한 경우만 한 번 복구한다. 기존 실패 작업의 기록은 보존한다.
 def repair_fixture_charset(environment: Path, snapshot: Path, output: Path) -> dict[str, Any]:
     """Resume the exact owned clone once after its pre-provider latin1 JSON corruption.
 
@@ -433,6 +454,8 @@ def repair_fixture_charset(environment: Path, snapshot: Path, output: Path) -> d
         raise ValueError(
             "Only the exact pre-provider QA character-conversion failure is repairable"
         )
+
+    # 복구 가능한 사유와 원본 지문이 확정된 뒤 현재 QA 환경의 연결 정보를 다시 읽는다.
     manifest = _owned_manifest(environment)
     private = json.loads((environment / "secrets.private.json").read_text(encoding="utf-8"))
     recorded = json.loads(output.read_text(encoding="utf-8"))
@@ -452,6 +475,7 @@ def repair_fixture_charset(environment: Path, snapshot: Path, output: Path) -> d
         "newProviderCallsBeforeRepair": 0,
     }
     atomic_json(artifact, report)
+    # 동일 실패 항목에서만 새 작업을 만들고 직렬화한 이전 본문이 원본과 바이트 단위로 같을 때 커밋한다.
     sql = f"""
 SET NAMES utf8mb4;
 START TRANSACTION;
@@ -505,11 +529,13 @@ SELECT @qa_ok,@new_event;
     return report
 
 
+# 허용된 원본 조회를 다시 실행해 현재 DB와 대조한 원문 지문을 반환한다.
 def previous_source_hash(environment: Path, snapshot: Path) -> str:
     _, _, report = inspect(environment, snapshot)
     return report["sourceTextSha256"]
 
 
+# 정해진 상태의 새 QA 세트에서만 상속된 학습 횟수를 초기화한다. 이미 사용자 세션이 생성됐다면 변경을 거절한다.
 def normalize_fixture_learning_count(
     environment: Path, snapshot: Path, output: Path
 ) -> dict[str, Any]:
@@ -538,6 +564,7 @@ def normalize_fixture_learning_count(
         "originalSetIdUntouched": 5,
     }
     atomic_json(artifact, report)
+    # 확인한 세트라 해도 쓰기 직전에 준비 항목 수와 세션 존재 여부를 다시 확인해 사용이 시작된 자료는 건드리지 않는다.
     sql = f"""
 START TRANSACTION;
 UPDATE language_learning_listening_daily_set s JOIN user u ON u.id=s.user_id
@@ -565,6 +592,7 @@ SELECT @qa_ok;
     return report
 
 
+# 지정 QA 경로를 확인하고 검사·준비·검증·복구 중 선택한 한 동작의 안전한 요약을 출력한다.
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--environment", type=Path, required=True)
@@ -587,6 +615,8 @@ def main() -> None:
         > 1
     ):
         raise ValueError("Choose one action")
+
+    # 시도 결과가 저장될 경로와 실행 옵션을 먼저 확인한다. 옵션이 없으면 기존 상태만 읽는다.
     if args.normalize_learning_count:
         result = normalize_fixture_learning_count(environment, snapshot, output)
     elif args.repair_fixture_charset:

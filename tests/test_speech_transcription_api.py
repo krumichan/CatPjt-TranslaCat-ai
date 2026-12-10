@@ -14,6 +14,7 @@ from app.features.speech_execution.audio import AudioDecoder
 from app.features.speech_to_text.runtime import WhisperRuntimeResult, WhisperRuntimeSegment
 
 
+# 지정 길이의 22.05kHz 모노 PCM을 생성한다. 무음 또는 고정 파형을 담은 WAV 바이트를 반환한다.
 def synthetic_wave(seconds=1, silent=False):
     values = (
         np.zeros(int(22050 * seconds))
@@ -32,9 +33,11 @@ def synthetic_wave(seconds=1, silent=False):
 class SyntheticRuntime:
     ready = True
 
+    # 합성 음성 런타임의 인식·발화 판정 호출 기록을 비운다.
     def __init__(self):
         self.calls = []
 
+    # 호출자가 지정한 인식 옵션을 기록한 뒤 고정 문장·언어·구간을 가진 결과를 반환한다.
     async def transcribe(self, audio, **kwargs):
         self.calls.append(kwargs)
         return WhisperRuntimeResult(
@@ -48,15 +51,19 @@ class SyntheticRuntime:
             "synthetic",
         )
 
+    # 합성 대역이 받은 PCM 길이를 기록하고 비어 있지 않은 경우를 발화로 취급한다.
     async def has_speech(self, pcm):
         self.calls.append({"pcm_bytes": len(pcm)})
         return bool(pcm)
 
 
+# 합성 키와 음성 대역을 연결한 ASGI 클라이언트를 제공한다. 검증 종료 시 원래 키와 의존성 설정을 복구한다.
 @pytest.fixture
 def transcription_client():
     with patch("app.core.config_logger.setup_logging"):
         from app.main import app
+
+    # 앱 import가 끝나면 세 런타임 의존성에 같은 대역을 연결해 어떤 경로가 호출됐는지 비교한다.
     original = settings.SERVER_API_KEY
     settings.SERVER_API_KEY = "synthetic-stt-key"
     runtime = SyntheticRuntime()
@@ -72,6 +79,7 @@ def transcription_client():
         app.dependency_overrides.pop(get_speech_evidence_runtime, None)
 
 
+# 유효한 WAV가 포함된 기본 음성 요청을 만든다. 시험이 고른 옵션만 덮어 쓴다.
 def command(**overrides):
     return {
         "requestId": "synthetic-stt",
@@ -81,6 +89,7 @@ def command(**overrides):
     }
 
 
+# 합성 음원의 정규화 바이트와 길이·진폭·무음 비율이 기존 고정 결과와 일치하는지 확인한다.
 def test_decoder_preserves_existing_pcm_conversion_and_measurements():
     # 준비: 퇴역 전 원본 Speaking 정규화의 합성 PCM 해시와 측정값을 읽는다.
     import hashlib
@@ -104,6 +113,7 @@ def test_decoder_preserves_existing_pcm_conversion_and_measurements():
     assert round(current.silence_ratio, 6) == expected["silenceRatio"]
 
 
+# 정규화의 RMS가 소수점 반올림 전 정밀도를 유지해 호출자가 임계값 경계를 정확히 판정할 수 있는지 확인한다.
 def test_normalizer_preserves_raw_precision_before_learning_thresholds():
     # 준비: 소수 여섯째 자리 반올림 전에는 기존 무음 경계보다 작은 PCM이다.
     import struct
@@ -124,6 +134,7 @@ def test_normalizer_preserves_raw_precision_before_learning_thresholds():
     assert round(decoded.rms, 6) == 0.003
 
 
+# 무음 입력도 정규화는 실측을 반환하고 인식이나 업무 무음 판정을 대신하지 않는지 확인한다.
 def test_normalizer_leaves_silence_decision_to_ll(transcription_client):
     # 준비
     client, runtime = transcription_client
@@ -141,6 +152,7 @@ def test_normalizer_leaves_silence_decision_to_ll(transcription_client):
     assert runtime.calls == []
 
 
+# 인증한 요청 한 건만 인식에 전달하며 언어·힌트·VAD·이전 문장 옵션이 호출자의 선택대로 적용되는지 확인한다.
 def test_transcription_uses_only_caller_options(transcription_client):
     # 준비
     client, runtime = transcription_client
@@ -176,6 +188,7 @@ def test_transcription_uses_only_caller_options(transcription_client):
     }
 
 
+# PCM으로 발화 근거를 검사할 때 발화 판정만 한 번 사용하고 인식 런타임을 대신 실행하지 않는지 확인한다.
 def test_evidence_executes_guard_without_hidden_stt_fallback(transcription_client):
     # 준비
     client, runtime = transcription_client
@@ -193,6 +206,7 @@ def test_evidence_executes_guard_without_hidden_stt_fallback(transcription_clien
     assert runtime.calls == [{"pcm_bytes": 32000}]
 
 
+# 형식이 잘못된 음원·지원하지 않는 업무 필드·유효하지 않은 기한은 422로 처리하고 원문을 노출하지 않는지 확인한다.
 @pytest.mark.parametrize(
     "override",
     [
@@ -218,6 +232,7 @@ def test_normalization_rejects_invalid_contract_safely(transcription_client, ove
     assert runtime.calls == []
 
 
+# 인식의 시간 초과, 호출량 제한, 값 오류, 제공자 거부를 공개 기술 코드와 재시도 플래그로 보존하는지 확인한다.
 @pytest.mark.parametrize(
     "failure,status,code,retryable",
     [
@@ -239,6 +254,7 @@ def test_transcription_preserves_technical_failure_classification(
     # 준비
     client, runtime = transcription_client
 
+    # 외부 인식 없이 주어진 SDK 오류를 전달해 HTTP 경계의 분류를 검증한다.
     async def failed(*args, **kwargs):
         raise failure
 
@@ -263,6 +279,8 @@ def test_transcription_preserves_technical_failure_classification(
     # 검증
     assert response.status_code == status
     expected = {"code": code, "retryable": retryable}
+
+    # 공통 상태에 더해 분류 가능한 실패의 기술 유형과 신호를 기대 응답에 포함한다.
     if isinstance(failure, TimeoutError):
         expected["failureKind"] = "TIMEOUT"
     elif isinstance(failure, ValueError):

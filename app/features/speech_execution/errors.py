@@ -4,6 +4,7 @@ from app.common.provider_failure import provider_failure_origin
 from app.common.provider_retry import retry_after_details
 
 
+# STT 제공자 예외를 공개 HTTP 오류로 변환한다. 한도, 시간 초과, 입력 오류와 거절을 분류하고 원문은 반환하지 않는다.
 def provider_failure(error: Exception) -> HTTPException:
     origin = provider_failure_origin(error)
     # SDK마다 다른 상태 표현을 읽되 원문과 request 본문은 응답에 넣지 않는다.

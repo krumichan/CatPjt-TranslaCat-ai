@@ -23,11 +23,14 @@ class ModelProfileExecutionRequest(BaseModel):
     strict: bool = False
     task_name: str | None = Field(default=None, alias="taskName", max_length=100)
 
+    # 허용 프로필의 토큰 상한과 구조화 스키마 및 이름 조건을 검증하고 유효한 요청을 반환한다.
     @model_validator(mode="after")
     def validate_profile(self) -> ModelProfileExecutionRequest:
         profile = EXECUTION_PROFILES.get(self.profile_id)
         if profile is None or self.max_output_tokens > profile.max_output_tokens:
             raise ValueError("Unsupported execution profile")
+
+        # 요청 프로필의 동작이 허용된 뒤에 스키마 이름과 strict 설정의 의존 관계를 확인한다.
         if (self.response_schema is None) != (self.schema_name is None):
             raise ValueError("Schema and name must be supplied together")
         if self.strict and self.response_schema is None:

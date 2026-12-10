@@ -47,6 +47,7 @@ def get_task_model_policy(type_name: str) -> AiTaskModelPolicy:
     return _TASK_POLICIES.get(type_name, _DEFAULT_POLICY)
 
 
+# 지정 모델 등급의 실제 이름을 반환한다. 설정을 사용하는 등급과 이름이 고정된 등급을 구분하며 유효하지 않은 등급은 오류다.
 def get_model_name_for_tier(tier: AiModelTier) -> str:
     if tier == AiModelTier.NANO:
         return settings.OPENAI_MODEL_NANO

@@ -23,6 +23,7 @@ def response_data():
     return deepcopy(_CASE["response"])
 
 
+# 테스트용 API 키와 공급자 대역을 설정해 클라이언트와 대역을 빌려주고, 종료 시 앱의 의존성 재정의를 해제한다.
 @pytest.fixture
 def api_client(monkeypatch):
     # 준비: 애플리케이션 공통 API key 경계를 실제로 통과하되 Provider는 가짜로 고정한다.
@@ -31,6 +32,8 @@ def api_client(monkeypatch):
     service.analyze.return_value = SpendingAnalysisResponse.model_validate(response_data())
     app.dependency_overrides[get_spending_analysis_service] = lambda: service
     client = TestClient(app)
+
+    # 공유 앱의 대역이 다른 테스트까지 남지 않도록 클라이언트 사용과 복구를 묶는다.
     try:
         yield client, service
     finally:
@@ -38,6 +41,7 @@ def api_client(monkeypatch):
         app.dependency_overrides.pop(get_spending_analysis_service, None)
 
 
+# 내부 키가 없는 소비 분석 요청은 401이 되고 분석 의존성의 실행을 시작하지 않는지 확인한다.
 def test_new_route_rejects_unauthenticated_internal_call(api_client):
     # 준비
     client, service = api_client
@@ -50,6 +54,7 @@ def test_new_route_rejects_unauthenticated_internal_call(api_client):
     service.analyze.assert_not_awaited()
 
 
+# 인증된 요청의 기간 자료·사용자 코멘트·금액과 응답의 근거 참조가 공개 계약대로 전달되는지 검증한다.
 def test_new_route_forwards_authorized_calendar_snapshot(api_client):
     # 준비
     client, service = api_client
@@ -58,7 +63,8 @@ def test_new_route_forwards_authorized_calendar_snapshot(api_client):
 
     # 실행
     response = client.post(
-        "/api/v1/account-book/spending-analysis", json=data,
+        "/api/v1/account-book/spending-analysis",
+        json=data,
         headers={"X-API-KEY": "synthetic-spending-analysis-api-key"},
     )
 
@@ -70,6 +76,7 @@ def test_new_route_forwards_authorized_calendar_snapshot(api_client):
     assert service.analyze.call_args.args[0].transactions[0].amount == "100000"
 
 
+# 인증이 성공해도 허용하지 않는 연도·기간 유형·코멘트 길이는 422로 거절되는지 확인한다.
 @pytest.mark.parametrize("change", [
     {"year": 1999}, {"year": 9999}, {"comment": "x" * 2001}, {"periodType": "WEEKLY"},
 ])
@@ -79,7 +86,8 @@ def test_new_route_invalid_input_never_reaches_paid_service(api_client, change):
 
     # 실행
     response = client.post(
-        "/api/v1/account-book/spending-analysis", json={**request_data(), **change},
+        "/api/v1/account-book/spending-analysis",
+        json={**request_data(), **change},
         headers={"X-API-KEY": "synthetic-spending-analysis-api-key"},
     )
 
@@ -88,12 +96,16 @@ def test_new_route_invalid_input_never_reaches_paid_service(api_client, change):
     service.analyze.assert_not_awaited()
 
 
+# 공급자 준비 훅이 준비된 SDK의 상태를 확인하되 생성을 요청하지 않고, 준비되지 않은 공급자도 다루는지 확인한다.
 def test_startup_prepares_local_sdk_without_a_generation_call(monkeypatch):
     # 준비: 실제 초기화가 준비 객체 접근까지만 진행되는지 확인한다.
     import app.api.dependencies as dependencies
 
     create = AsyncMock()
-    provider = SimpleNamespace(ready=True, client=SimpleNamespace(responses=SimpleNamespace(create=create)))
+    provider = SimpleNamespace(
+        ready=True,
+        client=SimpleNamespace(responses=SimpleNamespace(create=create))
+    )
     monkeypatch.setattr(dependencies, "_model_execution_provider", provider)
 
     # 실행
@@ -101,6 +113,8 @@ def test_startup_prepares_local_sdk_without_a_generation_call(monkeypatch):
 
     # 검증
     create.assert_not_called()
+
+    # 준비 상태를 끈 뒤 다시 실행해 준비 객체가 없는 초기화 경계를 따로 확인한다.
     provider.ready = False
     provider.client = None
     dependencies.prepare_spending_analysis_provider()

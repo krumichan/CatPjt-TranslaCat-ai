@@ -14,12 +14,14 @@ from app.schemas.voice_translation import VoiceErrorCode
 
 
 class DelayedProvider:
+    # 지정한 지연과 첫 호출에서만 낼 예외를 보관하고 실행 횟수·취소 여부를 초기화한다.
     def __init__(self, delay: float = 0, failure: Exception | None = None) -> None:
         self.delay = delay
         self.failure = failure
         self.calls = 0
         self.cancelled = False
 
+    # 첫 일시 오류 또는 느린 합성 결과를 반환하며 대기가 취소되면 취소 사실을 기록해 전달한다.
     async def translate_voice_utterance(
         self, **kwargs: str | None
     ) -> VoiceTranslationGenerationResult:
@@ -40,6 +42,7 @@ class DelayedProvider:
         )
 
 
+# 같은 합성 원문과 문맥으로 한 번 번역한다. 로그 검사에서 원문 노출 여부를 같은 표식으로 확인할 수 있다.
 async def translate(service: VoiceTranslationService):
     return await service.translate(
         source_text="Private synthetic source marker",
@@ -49,6 +52,7 @@ async def translate(service: VoiceTranslationService):
     )
 
 
+# 과거 시도 기한을 넘기고 현재 허용 시간 안에 도착하는 정상 응답은 중복 호출·취소 없이 반환하는지 확인한다.
 @pytest.mark.asyncio
 async def test_normal_response_longer_than_former_attempt_budget_uses_one_call() -> None:
     # 준비: 운영 기본 기한의 1/20로 축소해 과거 3초와 전체 6초 사이의 정상 응답을 재현한다.
@@ -75,6 +79,7 @@ async def test_normal_response_longer_than_former_attempt_budget_uses_one_call()
     assert not provider.cancelled
 
 
+# 호출자가 지정한 짧은 기한은 유지되고 느린 제공자는 취소되며 같은 번역을 다시 시작하지 않는지 확인한다.
 @pytest.mark.asyncio
 async def test_explicit_short_attempt_timeout_is_preserved_without_duplicate_call() -> None:
     # 준비: 호출자가 명시한 짧은 제한은 기본 정책 변경 이후에도 적용한다.
@@ -94,6 +99,7 @@ async def test_explicit_short_attempt_timeout_is_preserved_without_duplicate_cal
     assert provider.cancelled
 
 
+# 첫 호출이 과부하·연결 오류로 빨리 실패하면 남은 전체 기한 안에서 한 번 재시도해 성공하는지 확인한다.
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "error",
@@ -119,6 +125,7 @@ async def test_early_retryable_failure_retries_once_within_total_budget(error: E
     assert provider.calls == 2
 
 
+# 슬롯 획득에 쓴 시간도 전체 기한을 줄여 제공자 응답에 새 제한 시간을 부여하지 않는지 확인한다.
 @pytest.mark.asyncio
 async def test_slot_wait_and_provider_response_share_the_same_total_deadline() -> None:
     # 준비: 먼저 점유한 슬롯의 대기 시간이 provider 호출 기한에 다시 더해지면 안 된다.
@@ -133,6 +140,7 @@ async def test_slot_wait_and_provider_response_share_the_same_total_deadline() -
     # 실행: 전체 기한 중 일부를 슬롯 대기에 소비한 뒤 공급자 응답도 지연된다.
     await asyncio.sleep(0.04)
     service._translation_slots.release()
+    # 슬롯이 풀린 뒤에도 요청에 남은 전체 기한을 사용하므로 지연한 모의 제공자가 취소돼야 한다.
     with pytest.raises(VoicePipelineException) as caught:
         await asyncio.wait_for(operation, timeout=0.5)
 
@@ -143,6 +151,7 @@ async def test_slot_wait_and_provider_response_share_the_same_total_deadline() -
     assert time.perf_counter() - started < 0.3
 
 
+# 첫 실패와 재시도의 지연·대기 로그를 확인하면서 원문·이전 문맥·번역문·공급자 원문은 노출되지 않는지 검증한다.
 @pytest.mark.asyncio
 async def test_attempt_and_queue_diagnostics_never_contain_source_or_provider_message(
     caplog,

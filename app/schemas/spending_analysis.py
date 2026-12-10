@@ -71,6 +71,7 @@ class SpendingAnalysisRequest(AnalysisModel):
     historicalTransactions: list[AnalysisTransaction] = Field(default_factory=list, max_length=MAX_ANALYSIS_TRANSACTIONS)
     previousAdvice: list[str] = Field(default_factory=list, max_length=12)
 
+    # 선택한 기간과 표본 범위, 거래 참조 및 금액이 일치하는 요청만 반환한다. 과거 자료는 현재 기간 이전이어야 한다.
     @model_validator(mode="after")
     def validate_snapshot(self) -> Self:
         # 기간·샘플 범위·금액의 정합성은 모델 호출 전에 서버에서 확인한다.
@@ -103,6 +104,7 @@ class SpendingAnalysisRequest(AnalysisModel):
         if self.periodStart != start or self.periodEndExclusive != end:
             raise ValueError("Snapshot dates must match the requested calendar period")
 
+        # 기간 시작과 끝을 확정한 뒤 참조의 중복, 표본 범위, 금액 합계를 같은 기간에 대해 검사한다.
         refs = [item.refId for item in self.transactions]
         if len(set(refs)) != len(refs):
             raise ValueError("Transaction references must be unique")
@@ -128,6 +130,8 @@ class SpendingAnalysisRequest(AnalysisModel):
             raise ValueError("Nonempty expense periods require some evidence")
         if self.previousPeriod and self.previousPeriod.periodEndExclusive > start:
             raise ValueError("Previous period must precede the selected period")
+
+        # 현재 표본과 합계를 검사한 뒤 과거 맥락의 참조가 현재 거래와 중복되거나 현재 기간에 들어오지 않는지 확인한다.
         history_refs = [item.refId for item in self.historicalTransactions]
         if len(history_refs) != len(set(history_refs)) or set(history_refs).intersection(refs):
             raise ValueError("Historical and current references must be distinct")

@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 
 
+# 검증 제어 파일의 명시된 절대 경로나 기본 로컬 검증 폴더를 돌려준다. 상대 경로 설정은 오류로 알린다.
 def synthetic_runtime_directory() -> Path:
     configured = os.environ.get("TRANSLACAT_TEST_RUNTIME_DIRECTORY")
     if configured:

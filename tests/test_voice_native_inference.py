@@ -18,15 +18,18 @@ from app.features.voice_translation.speech_detector import SileroSpeechEvidenceG
 
 
 class BlockingRuntime(FasterWhisperRuntime):
+    # 한 개의 native STT 슬롯과 첫 추론의 시작·종료를 제어하는 신호를 준비한다.
     def __init__(self) -> None:
         super().__init__(max_concurrency=1, run_warm_up_inference=False)
         self.started = threading.Event()
         self.release = threading.Event()
         self.calls: list[str] = []
 
+    # 모델 파일을 읽지 않고 준비된 런타임 대역의 식별 객체를 반환한다.
     def _load_and_warm_model(self) -> object:
         return object()
 
+    # 동기 작업 시작을 기록하고 임시 추론만 해제 신호를 기다린 뒤 합성 결과를 반환한다.
     def _transcribe_sync(self, audio: Any, options: dict[str, Any]) -> WhisperRuntimeResult:
         del options
         self.calls.append(audio)
@@ -47,6 +50,7 @@ class BlockingRuntime(FasterWhisperRuntime):
 
 
 class BlockingGuard(SileroSpeechEvidenceGuard):
+    # 실제 VAD 모델 대신 고정 동기 판정을 연결한다. 첫 작업을 멈추거나 실패시킬 수 있다.
     def __init__(self, *, fail_first: bool = False) -> None:
         super().__init__(enabled=True)
         self._ready = True
@@ -56,6 +60,7 @@ class BlockingGuard(SileroSpeechEvidenceGuard):
         self.fail_first = fail_first
         self._has_speech_sync = self._blocked_speech
 
+    # 첫 파형은 native 스레드에서 해제를 기다린다. 옵션에 따라 지연 후 예외를 호출자에게 전달한다.
     def _blocked_speech(self, pcm_bytes: bytes) -> bool:
         self.calls.append(pcm_bytes)
         if pcm_bytes == b"first":
@@ -67,12 +72,14 @@ class BlockingGuard(SileroSpeechEvidenceGuard):
         return True
 
 
+# native 스레드의 진입을 이벤트 루프를 멈추지 않고 대기한다. 신호가 없으면 1초 뒤 시험을 실패시킨다.
 async def wait_started(event: threading.Event) -> None:
     async with asyncio.timeout(1):
         while not event.is_set():
             await asyncio.sleep(0.001)
 
 
+# 임시 요청을 취소해도 실행 중 native 슬롯은 끝까지 유지하고, 이후 최종 인식이 우선 실행되는지 확인한다.
 @pytest.mark.asyncio
 async def test_cancelled_partial_keeps_native_slot_and_final_priority(
     caplog: pytest.LogCaptureFixture,
@@ -101,6 +108,8 @@ async def test_cancelled_partial_keeps_native_slot_and_final_priority(
             await runtime.transcribe(
                 "extra partial", options={}, priority=InferencePriority.PARTIAL
             )
+
+        # 임시 요청 거절을 확인한 상태에서 최종 요청을 넣어 실제 슬롯 반환 전에는 기다리는지 검사한다.
         final = asyncio.create_task(
             runtime.transcribe("final", options={}, priority=InferencePriority.FINAL)
         )
@@ -122,6 +131,7 @@ async def test_cancelled_partial_keeps_native_slot_and_final_priority(
         await runtime.shutdown()
 
 
+# 느린 임시 인식이 끝난 직후에는 잠시 새 임시 요청을 막고 정해진 대기 뒤 다시 수락하는지 확인한다.
 @pytest.mark.asyncio
 async def test_partial_admission_recovers_after_bounded_slow_inference_cooldown(
     monkeypatch: pytest.MonkeyPatch,
@@ -152,6 +162,7 @@ async def test_partial_admission_recovers_after_bounded_slow_inference_cooldown(
         await runtime.shutdown()
 
 
+# 첫 요청의 취소 응답 이후에도 VAD 동기 작업이 반환하거나 실패하기 전에는 둘째 작업이 시작되지 않는지 확인한다.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fail_first", [False, True])
 async def test_cancelled_vad_retains_native_slot_until_result_or_error(fail_first: bool):
@@ -179,6 +190,7 @@ async def test_cancelled_vad_retains_native_slot_until_result_or_error(fail_firs
         await guard.shutdown()
 
 
+# 큐에서 기다리던 VAD 요청이 기한을 넘겨도 실행 중 슬롯과 이후 요청의 순서가 유지되는지 확인한다.
 @pytest.mark.asyncio
 async def test_vad_waiter_timeout_does_not_release_running_native_slot():
     # 준비: 첫 native 작업을 유지한 상태에서 대기 중인 요청을 timeout시킨다.
@@ -189,6 +201,8 @@ async def test_vad_waiter_timeout_does_not_release_running_native_slot():
         # 실행
         with pytest.raises(TimeoutError):
             await asyncio.wait_for(guard.has_speech(b"timed out waiter"), 0.01)
+
+        # 기다리던 요청이 끝난 뒤 셋째 요청을 넣어 기존 작업의 슬롯을 넘겨받지 않는지 확인한다.
         third = asyncio.create_task(guard.has_speech(b"third"))
         await asyncio.sleep(0.01)
         assert guard.calls == [b"first"]

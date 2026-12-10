@@ -11,15 +11,25 @@ from tests.test_spending_analysis import request_data
 from tests.test_spending_coaching import coaching
 
 
+# 거래 행으로 커버리지와 총액을 다시 계산한 분석 요청을 만든다. 연간 옵션이 있으면 기간 정보도 연간 계약으로 맞춘다.
 def with_transactions(rows, *, yearly=False):
     data = request_data()
     data.update(
-        transactions=rows, previousPeriod=None, transactionCount=len(rows),
+        transactions=rows,
+        previousPeriod=None,
+        transactionCount=len(rows),
         totalExpense=str(sum(Decimal(row["amount"]) for row in rows)),
     )
     data["coverage"].update(analyzedTransactionCount=len(rows), totalTransactionCount=len(rows))
+
+    # 지출 합계와 행 수를 먼저 정한 뒤, 같은 거래로 연간 정책만 비교할 수 있게 기간 필드를 덮어쓴다.
     if yearly:
-        data.update(periodType="YEARLY", month=None, periodStart="2026-01-01", periodEndExclusive="2027-01-01")
+        data.update(
+            periodType="YEARLY",
+            month=None,
+            periodStart="2026-01-01",
+            periodEndExclusive="2027-01-01"
+        )
     return SpendingAnalysisRequest.model_validate(data)
 
 
@@ -33,6 +43,7 @@ def supported_finding(title, refs, **changes):
     }
 
 
+# 연간 코칭 결과에서 질문형 제안과 단일 구매는 제외하고, 다른 날에 반복된 커피 지출의 연결 근거는 유지하는지 확인한다.
 @pytest.mark.asyncio
 async def test_yearly_omits_a_question_and_one_off_without_losing_a_recurring_coffee_finding():
     # 준비: 이름으로 음료를 확인할 수 있는 두 날짜와, 같은 날의 일회성 지출을 섞는다.
@@ -46,6 +57,8 @@ async def test_yearly_omits_a_question_and_one_off_without_losing_a_recurring_co
         dict(refId="tx-4", date="2026-10-20", title="같은 주문의 기념품 봉투", storeName="전시장",
              category="취미", memo="같은 주문의 봉투", amount="100"),
     ]
+
+    # 원장과 독립적으로 모델 초안에 세 의견을 넣어, 기존 정책이 어느 의견과 근거를 유지하는지 검증한다.
     request = with_transactions(rows, yearly=True)
     good = supported_finding(
         "반복 아메리카노 구매는 가능한 날에 집에서 준비",
@@ -69,6 +82,7 @@ async def test_yearly_omits_a_question_and_one_off_without_losing_a_recurring_co
     assert "?" not in result.summary and "전시 기념품" not in result.summary
 
 
+# 필수 구매의 저가 대안은 용도와 수량이 같다는 근거가 있어야 제시되며, 이 비교를 절감 추정액으로 사용하지 않는지 확인한다.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("difference", [None, "quantity", "product"])
 async def test_essential_alternative_requires_an_observed_lower_price_for_the_same_need(difference):
@@ -93,6 +107,7 @@ async def test_essential_alternative_requires_an_observed_lower_price_for_the_sa
     assert result.savings is None
 
 
+# 월간 분석에서 반복 근거가 있는 서로 다른 24개 의견과 마지막 거래 쌍이 사라지지 않는지 확인한다.
 @pytest.mark.asyncio
 async def test_monthly_analysis_can_return_dozen_distinct_evidenced_changes():
     # 준비: 월별 분석에도 서로 다른 반복 지출이 24개 있는 가상 원장.
@@ -104,6 +119,8 @@ async def test_monthly_analysis_can_return_dozen_distinct_evidenced_changes():
             rows.append(dict(refId=ref, date=f"2026-10-{day:02}", title=title, storeName=None,
                              category="기호품", memo=f"{title}의 추가 구매", amount="1000"))
         findings.append(supported_finding(title, refs[:1]))
+
+    # 거래를 날짜가 다른 쌍으로 모두 추가한 뒤 초안과 검토가 같은 근거를 사용하도록 한다.
     request = with_transactions(rows)
     draft = {**coaching(), "findings": findings}
     provider = AsyncMock()

@@ -20,6 +20,7 @@ from app.schemas.voice_translation import VoiceErrorCode
 PCM = b"\x01\x00" * 1600
 
 
+# 합성 키로 만든 테스트 SDK 목록을 제공하고 테스트 종료 시 등록한 연결을 닫는다.
 @pytest_asyncio.fixture
 async def clients() -> AsyncIterator[list[AsyncOpenAI]]:
     # 준비 / 정리: 실제 자격 증명과 네트워크를 사용하지 않는다.
@@ -29,6 +30,7 @@ async def clients() -> AsyncIterator[list[AsyncOpenAI]]:
         await client.close()
 
 
+# 주입한 메모리 HTTP 응답과 지정한 확정 슬롯 수로 전사 제공자를 초기화한다. 테스트가 닫을 SDK를 목록에 추가한다.
 def provider_for(
     clients: list[AsyncOpenAI],
     handler: Callable[[httpx.Request], httpx.Response]
@@ -52,6 +54,7 @@ def transcript(*languages: str) -> dict[str, Any]:
     }
 
 
+# 확정과 미리보기 모두 원본 PCM만 메모리 WAV로 전송하고, 강제 언어와 문맥 없이 지원 코드를 감지하는지 확인한다.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("is_final", [True, False])
 @pytest.mark.parametrize(
@@ -92,6 +95,7 @@ async def test_final_and_preview_detect_language_without_forcing_or_invented_sco
         assert wav.readframes(wav.getnframes()) == PCM
 
 
+# 언어가 없거나 미확정 또는 지원 언어가 여럿이면 자막을 보존하되 특정 언어를 확정하지 않는지 확인한다.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("languages", [[], ["und"], ["en", "ja"]])
 async def test_unknown_or_mixed_supported_language_does_not_claim_one_language(
@@ -108,6 +112,7 @@ async def test_unknown_or_mixed_supported_language_does_not_claim_one_language(
     assert result.language is None and not result.trusted_language
 
 
+# 지원하지 않는 언어 코드가 들어와도 이전 잠금 언어로 재해석하지 않고 비지원 오류를 내는지 확인한다.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("languages", [["fr"], ["en", "fr"], ["zh-cn"]])
 async def test_unsupported_language_cannot_become_previously_locked_language(
@@ -132,6 +137,7 @@ async def test_unsupported_language_cannot_become_previously_locked_language(
     assert error.value.code == VoiceErrorCode.UNSUPPORTED_LANGUAGE
 
 
+# 필수 필드 누락과 잘못된 언어·길이를 재시도 불가 오류로 처리하고 공급자 본문은 공개 응답에 넣지 않는지 확인한다.
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "payload",
@@ -161,6 +167,7 @@ async def test_invalid_provider_payload_is_nonretryable_and_redacted(
     assert "missing language" not in error.value.public_message
 
 
+# 빈 자막 응답과 요청 전 디지털 무음에서 모두 가짜 확률을 만들지 않고 무음 입력은 업로드하지 않는지 확인한다.
 @pytest.mark.asyncio
 async def test_empty_response_and_digital_silence_do_not_create_probability(
     clients: list[AsyncOpenAI],
@@ -168,6 +175,7 @@ async def test_empty_response_and_digital_silence_do_not_create_probability(
     # 준비
     calls = 0
 
+    # 외부 요청 수를 기록하고 텍스트가 비어 있으며 언어도 없는 응답을 만든다.
     def handler(_: httpx.Request) -> httpx.Response:
         nonlocal calls
         calls += 1
@@ -186,6 +194,7 @@ async def test_empty_response_and_digital_silence_do_not_create_probability(
         assert result.no_speech_probability is None
 
 
+# 전체가 0인 입력도 16비트 샘플이 잘렸으면 무음 단축 경로 전에 거부하고 외부 호출을 생략하는지 확인한다.
 @pytest.mark.asyncio
 async def test_invalid_pcm_is_rejected_before_silence_shortcut(clients: list[AsyncOpenAI]):
     # 준비
@@ -200,6 +209,7 @@ async def test_invalid_pcm_is_rejected_before_silence_shortcut(clients: list[Asy
     assert error.value.code == VoiceErrorCode.INVALID_AUDIO_FRAME
 
 
+# 미리보기 HTTP가 완료되지 않아도 별도 슬롯의 확정 전사가 먼저 반환되는지 확인한다.
 @pytest.mark.asyncio
 async def test_blocked_preview_does_not_occupy_final_slot(clients: list[AsyncOpenAI]):
     # 준비: 하나의 preview가 멈춘 동안 최종 인식을 시작한다.
@@ -207,6 +217,7 @@ async def test_blocked_preview_does_not_occupy_final_slot(clients: list[AsyncOpe
     preview_started = asyncio.Event()
     calls = 0
 
+    # 첫 요청만 신호를 보내고 기다린다. 두 번째 요청은 바로 반환해 두 슬롯의 독립성을 비교하게 한다.
     async def handler(_: httpx.Request) -> httpx.Response:
         nonlocal calls
         calls += 1
@@ -231,6 +242,7 @@ async def test_blocked_preview_does_not_occupy_final_slot(clients: list[AsyncOpe
         await preview
 
 
+# 확정과 미리보기 모두 외부 실행과 슬롯 대기를 같은 기한으로 제한하고 다음 요청에 슬롯을 돌려주는지 확인한다.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("is_final", [True, False])
 async def test_deadline_includes_slot_wait_and_capacity_recovers(
@@ -262,6 +274,7 @@ async def test_deadline_includes_slot_wait_and_capacity_recovers(
     assert (await provider.transcribe_pcm(PCM, language=None, is_final=is_final)).text
 
 
+# 공급자의 4xx·5xx 응답을 한 번만 받고 상태별 재시도 표시를 반환하되 원문은 노출하지 않는지 확인한다.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status,retryable", [(400, False), (401, False), (429, True), (500, True)])
 async def test_http_failure_is_redacted_and_never_retried(
@@ -270,6 +283,7 @@ async def test_http_failure_is_redacted_and_never_retried(
     # 준비
     calls = 0
 
+    # 상태 코드별로 고정한 가짜 오류 응답을 돌려주고 스스로 재시도했는지 호출 횟수로 관찰한다.
     def handler(_: httpx.Request) -> httpx.Response:
         nonlocal calls
         calls += 1
@@ -286,11 +300,13 @@ async def test_http_failure_is_redacted_and_never_retried(
     assert calls == 1
 
 
+# SDK가 시간 초과를 일으켜도 같은 요청을 다시 보내지 않고 전용 STT 타임아웃을 반환하는지 확인한다.
 @pytest.mark.asyncio
 async def test_sdk_timeout_preserves_timeout_code_without_retries(clients: list[AsyncOpenAI]):
     # 준비
     calls = 0
 
+    # 호출을 기록하고 HTTP 클라이언트의 읽기 타임아웃을 직접 발생시킨다.
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal calls
         calls += 1
@@ -305,6 +321,7 @@ async def test_sdk_timeout_preserves_timeout_code_without_retries(clients: list[
     assert calls == 1
 
 
+# 어댑터가 닫힌 뒤 슬롯을 얻는 요청은 업로드하지 않고, 주입된 SDK는 닫지 않는지 확인한다.
 @pytest.mark.asyncio
 async def test_shutdown_blocks_queued_upload_and_preserves_borrowed_client(
     clients: list[AsyncOpenAI],
@@ -314,6 +331,7 @@ async def test_shutdown_blocks_queued_upload_and_preserves_borrowed_client(
     started = asyncio.Event()
     calls = 0
 
+    # 실행 중 호출이 확보된 것을 알려 주고 해제까지 기다려 두 번째 요청을 대기 상태에 둘 수 있게 한다.
     async def handler(_: httpx.Request) -> httpx.Response:
         nonlocal calls
         calls += 1
@@ -339,6 +357,7 @@ async def test_shutdown_blocks_queued_upload_and_preserves_borrowed_client(
     assert results[1].code == VoiceErrorCode.MODEL_NOT_READY
 
 
+# 직접 만든 클라이언트만 종료하고 키 없는 인스턴스는 준비되지 않으며 허용 범위 밖의 슬롯은 거부하는지 확인한다.
 @pytest.mark.asyncio
 async def test_owned_client_is_closed_and_missing_key_is_not_ready():
     # 준비

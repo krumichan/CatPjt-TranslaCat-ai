@@ -22,6 +22,7 @@ from scripts.qa_campaign_budget import atomic_json
 from scripts.qa_free_owned_schema import RETEST_SCHEMA
 
 
+# 원 BE를 정지한 뒤 재시험 BE가 시작되지 않은 정확한 상태에서만 새 프로세스를 기동하고 건강 상태를 기록한다.
 def resume(campaign: Path, be_repository: Path) -> dict[str, object]:
     if campaign.name != "openai-speech-campaign-20260920":
         raise ValueError("Exact campaign required")
@@ -47,6 +48,8 @@ def resume(campaign: Path, be_repository: Path) -> dict[str, object]:
         or psutil.pid_exists(stopped_pid)
     ):
         raise ValueError("Not the exact owned post-stop checkpoint")
+
+    # 중단 기록과 이전 PID를 대조한 뒤 기존 프로세스가 쓰던 로컬 포트가 비어 있는지 확인한다.
     with socket.socket() as probe:
         if probe.connect_ex(("127.0.0.1", 18083)) == 0:
             raise ValueError("QA BE port already occupied; refusing to start another")
@@ -59,6 +62,8 @@ def resume(campaign: Path, be_repository: Path) -> dict[str, object]:
     java = Path(original["beProcess"]["command"][0]).resolve()
     if not java.is_file():
         raise ValueError("Owned QA Java executable absent")
+
+    # 이전 검증의 JAR 지문과 Java 실행 경로가 확인된 뒤에만 새로운 QA 환경을 읽는다.
     private = json.loads((fresh / "secrets.private.json").read_text(encoding="utf-8"))
     platform_keys = {
         "SYSTEMROOT",
@@ -110,6 +115,8 @@ def resume(campaign: Path, be_repository: Path) -> dict[str, object]:
         },
     )
     atomic_json(manifest_path, manifest)
+
+    # 시작 PID를 먼저 보존하고 프로세스 조기 종료와 준비 응답을 구분한다.
     for _ in range(90):
         if child.poll() is not None:
             raise RuntimeError("Retest QA BE exited; inspect private stderr")

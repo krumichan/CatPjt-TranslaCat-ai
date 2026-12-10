@@ -32,6 +32,7 @@ class OpenAIVoicePreviewTranslationProvider:
         del type_name
         return get_model_name_for_task("VOICE_TRANSLATION_PREVIEW")
 
+    # 미리보기용 텍스트 한 건을 번역한다. 유효한 완료 응답과 사용량을 반환하며 읽기 토큰은 요청하지 않는다.
     async def translate_voice_utterance(
         self,
         *,

@@ -21,6 +21,7 @@ class VoiceLanguageObservation:
 class LanguageStateManager:
     """Maintains one representative input language per channel connection."""
 
+    # 채널의 수동 입력 언어 또는 이전 대표 언어를 설정하고 자동 전환에 사용할 임계값을 보관한다.
     def __init__(
         self,
         *,
@@ -46,6 +47,8 @@ class LanguageStateManager:
     def locked_language(self) -> str | None:
         return self.manual_language or self._locked_language
 
+    # 음성 감지 결과를 평가해 이번 입력의 언어와 채널 대표 언어를 함께 반환한다.
+    # 비지원 언어나 수동 언어와 맞지 않는 결과는 언어 단계 오류로 전달한다.
     def observe(
         self,
         language: str | None,
@@ -101,6 +104,7 @@ class LanguageStateManager:
                 locked_language=self._locked_language,
             )
 
+        # 처음 대표 언어를 잡을 때는 최초 잠금 기준으로만 판정한다.
         if self._locked_language is None:
             if normalized_confidence >= self.lock_confidence:
                 self._locked_language = detected
@@ -110,6 +114,7 @@ class LanguageStateManager:
                 locked_language=self._locked_language,
             )
 
+        # 대표 언어가 있으면 다른 언어가 높은 신뢰도로 연속 관측된 경우에만 바꾼다.
         if detected == self._locked_language:
             self._reset_switch_candidate()
         elif normalized_confidence >= self.switch_confidence:
@@ -131,6 +136,8 @@ class LanguageStateManager:
             locked_language=self._locked_language,
         )
 
+    # 현재 번역 요청에서 사용할 언어를 결정한다. 수동 모드에서는 감지 결과를 검증한다.
+    # 자동 모드는 신뢰 가능한 이번 감지를 우선하고, 없으면 잠긴 언어를 사용하거나 오류를 반환한다.
     def resolve_translation_source(
         self,
         *,
@@ -138,10 +145,12 @@ class LanguageStateManager:
         confidence: float | None,
         trusted_language: bool = False,
     ) -> str:
+        # 수동 선택을 쓰기 전 실제 감지를 확인한다. 선택값으로 감지 결과를 강제로 대체하지 않는다.
         if self.manual_language is not None:
             self.observe(detected_language, confidence, trusted_language=trusted_language)
             return self.manual_language
 
+        # 지원하지 않는 것으로 확인된 언어는 즉시 오류다. 확인이 부족한 감지만 기존 잠금으로 보완한다.
         detected = _normalize_supported_observation(detected_language)
         normalized_confidence = normalize_confidence(confidence)
         if (
@@ -166,11 +175,13 @@ class LanguageStateManager:
             retryable=False,
         )
 
+    # 대표 언어를 유지한 채 새 언어 후보의 연속 관측만 초기화한다.
     def _reset_switch_candidate(self) -> None:
         self._switch_candidate = None
         self._switch_count = 0
 
 
+# 결과가 없거나 미확정이면 None을 반환하고, 비지원 언어가 명시되면 언어 단계 오류를 던진다.
 def _normalize_supported_observation(language: str | None) -> str | None:
     raw_language = language.strip().lower().split("-")[0] if language else None
     if raw_language and raw_language != "und" and raw_language not in SUPPORTED_VOICE_LANGUAGES:
@@ -183,6 +194,7 @@ def _normalize_supported_observation(language: str | None) -> str | None:
     return normalize_voice_language(language)
 
 
+# 지역 표기를 제외한 기본 언어 코드가 지원 대상이면 반환한다. 빈 값·미확정·비지원 값은 None이다.
 def normalize_voice_language(language: str | None) -> str | None:
     if not language:
         return None
@@ -192,6 +204,7 @@ def normalize_voice_language(language: str | None) -> str | None:
     return normalized
 
 
+# 신뢰도를 0~1로 제한해 반환한다. 누락되거나 실수로 해석할 수 없는 값은 None이다.
 def normalize_confidence(confidence: float | None) -> float | None:
     if confidence is None:
         return None

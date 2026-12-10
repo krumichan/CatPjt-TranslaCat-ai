@@ -2,6 +2,7 @@ from app.ai.model_policy import _TASK_POLICIES
 from app.ai.prompt_registry import get_prompt_rule
 
 
+# 운영 Python 소스에 퇴역한 채팅 업무 이름이나 이전 경로가 다시 들어오지 않았는지 확인한다.
 def test_retired_chat_business_symbols_are_absent_from_production_source():
     # 준비: 인증 경계의 chat_auth는 유지하되 퇴역 업무 식별자는 소스 전체에서 검사한다.
     from pathlib import Path
@@ -28,6 +29,7 @@ def test_retired_chat_business_symbols_are_absent_from_production_source():
     assert remaining == {}
 
 
+# 범용 모델 경로를 유지하고 채팅 업무 경로·프롬프트·모델 정책은 AI에 등록되지 않는지 확인한다.
 def test_chat_business_tasks_and_routes_are_owned_by_chat_service():
     # 준비
     from unittest.mock import patch
@@ -46,6 +48,7 @@ def test_chat_business_tasks_and_routes_are_owned_by_chat_service():
         assert task not in _TASK_POLICIES
 
 
+# LL에서 실행하는 읽기 어휘 업무가 Python 프롬프트 등록으로 돌아오지 않았는지 확인한다.
 def test_reading_vocabulary_pipeline_prompts_are_owned_by_ktor():
     # 준비: 실제 전환이 끝난 Practice task는 Python prompt registry에서 제거한다.
     for type_name in [
@@ -60,6 +63,7 @@ def test_reading_vocabulary_pipeline_prompts_are_owned_by_ktor():
         assert get_prompt_rule(type_name) is None
 
 
+# 이관한 쓰기 생성·검증·주석 작업이 Python 공통 프롬프트나 모델 선택으로 실행되지 않는지 확인한다.
 def test_writing_pipeline_prompts_and_model_policy_are_owned_by_ktor():
     # 준비: 제거된 Python 업무 이름이 공통 실행기의 정책으로 남지 않아야 한다.
     tasks = [
@@ -80,6 +84,7 @@ def test_writing_pipeline_prompts_and_model_policy_are_owned_by_ktor():
         assert task not in _TASK_POLICIES
 
 
+# 앱이 실제 등록한 경로에서 이전 쓰기와 레벨 테스트 텍스트 채점 경로의 제거를 확인한다.
 def test_retired_writing_http_routes_are_not_registered():
     # 준비: 합성 서버의 차단 middleware 없이 실제 앱 등록 경로를 확인한다.
     from unittest.mock import patch
@@ -96,6 +101,7 @@ def test_retired_writing_http_routes_are_not_registered():
     assert "/api/v1/language-learning/level-test/evaluate/text" not in paths
 
 
+# LL의 레벨 테스트에 해당하는 기존 Python 경로와 업무 정책은 제거되고 범용 모델 실행 경로는 남는지 확인한다.
 def test_level_test_pipeline_is_owned_by_ktor():
     # 준비: 새 범용 실행기는 호출자의 prompt/schema만 실행하며 퇴역 업무 분기를 갖지 않는다.
     from unittest.mock import patch
@@ -123,6 +129,7 @@ def test_level_test_pipeline_is_owned_by_ktor():
         assert name not in _TASK_POLICIES
 
 
+# 듣기 업무 경로와 정책이 LL에서만 관리되며 AI 쪽 범용 모델·음성 경로가 등록되는지 확인한다.
 def test_listening_pipeline_is_owned_by_ktor():
     # 준비: 앱 등록과 공통 실행 정책 양쪽에 기존 Listening 업무가 남지 않아야 한다.
     from unittest.mock import patch
@@ -145,6 +152,7 @@ def test_listening_pipeline_is_owned_by_ktor():
         assert name not in _TASK_POLICIES
 
 
+# 말하기 업무의 기존 API·정책이 제거되고 범용 모델과 음성 인식 경로가 유지되는지 확인한다.
 def test_speaking_pipeline_is_owned_by_ktor():
     # 준비: 실제 앱 등록과 공통 업무 정책을 확인한다.
     from unittest.mock import patch

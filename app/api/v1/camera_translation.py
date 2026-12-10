@@ -48,6 +48,7 @@ router = APIRouter(
 )
 
 
+# 카메라 경로도 공용 OCR 인스턴스를 얻어 초기화 상태와 실행 제한을 재사용한다.
 def get_camera_ocr_service() -> OCRService:
     """기존 OCR 모델과 동시성 제한을 공유하는 의존성을 얻는다."""
     from app.api.dependencies import get_ocr_service
@@ -55,6 +56,7 @@ def get_camera_ocr_service() -> OCRService:
     return get_ocr_service()
 
 
+# 카메라 번역이 명시 스키마 요청에 사용하는 공용 모델 실행 제공자를 돌려준다.
 def get_camera_model_provider() -> OpenAIService:
     """명시적 프롬프트와 비저장 실행을 지원하는 기존 제공자를 얻는다."""
     from app.api.dependencies import get_model_execution_provider

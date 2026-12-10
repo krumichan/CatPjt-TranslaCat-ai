@@ -8,6 +8,7 @@ from app.ai.providers.openai.client import OpenAIService
 from app.ai.providers.openai.response import OpenAIProviderResponseError
 
 
+# 배열 번역의 OpenAI 요청은 객체로 감싸고, 기존 호출자가 받는 결과와 원본 스키마는 배열로 유지하는지 확인한다.
 @pytest.mark.asyncio
 async def test_legacy_translation_array_has_object_wire_schema_and_list_domain_result():
     # 준비: OpenAI는 최상위 배열 schema를 거절하므로 실제 요청과 decode 양쪽을 검사한다.
@@ -35,6 +36,7 @@ async def test_legacy_translation_array_has_object_wire_schema_and_list_domain_r
     create.assert_awaited_once()
 
 
+# 배열 래퍼의 잘못된 타입·키·구조는 첫 응답에서 거절하고 같은 호출을 반복하지 않는지 확인한다.
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "payload", [{"items": "bad"}, {"wrong": []}, {"items": [], "extra": "bad"}, []]

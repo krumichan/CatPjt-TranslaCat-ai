@@ -4,6 +4,7 @@ import ast
 from pathlib import Path
 
 
+# Python 앱 소스에서 이관된 언어 학습 업무 파일과 그 패키지로 향하는 import가 남지 않았는지 검사한다.
 def test_python_runtime_has_no_language_learning_business_sources_or_imports():
     # 준비: 실행 서비스 소스만 검사하며 원본 보존 자료와 합성 Provider는 제외한다.
     app_root = Path(__file__).parents[1] / "app"

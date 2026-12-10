@@ -7,6 +7,7 @@ from app.features.receipt.validation import validate_response
 from app.schemas.receipt import ReceiptAnalysisOptions
 
 
+# 한 상호의 영수증에서도 위치와 시각이 다른 결제는 같은 금액이라도 별도 항목으로 유지하는지 확인한다.
 @pytest.mark.parametrize("second_amount", ["4030", "5500"])
 def test_same_merchant_separate_regions_keep_independent_payments(second_amount):
     # 준비: 10/8 동일 상호의 두 결제. 동액 결제도 별개 위치/시각이면 보존한다.
@@ -37,8 +38,10 @@ def test_same_merchant_separate_regions_keep_independent_payments(second_amount)
 
     # 실행: 실제 정규화/중복 판정 코드만 실행한다. 모델이나 원본 인식 정확도를 흉내 내지 않는다.
     result = validate_response(
-        {"receipts": candidates}, ReceiptAnalysisOptions(category_candidates=["食費"]),
-        ocr_engine="vision", used_ai=True,
+        {"receipts": candidates},
+        ReceiptAnalysisOptions(category_candidates=["食費"]),
+        ocr_engine="vision",
+        used_ai=True,
     )
 
     # 검증: 금액/시각/출처가 항목별로 유지되며 같은 상호로 중복 제거하지 않는다.

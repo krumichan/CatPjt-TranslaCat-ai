@@ -15,6 +15,7 @@ class InMemoryIdempotencyStore(Generic[T]):
     """Small bounded TTL store that also coalesces concurrent duplicate calls."""
 
     # TTL は秒で保持し、結果の件数とキー単位の非同期ロックを管理する。
+    # 만료 시간과 최대 항목 수를 적용할 메모리 저장소를 만든다. 저장소 잠금과 요청 ID별 비동기 잠금을 구분한다.
     def __init__(self, *, ttl_seconds: int = 600, max_entries: int = 1000) -> None:
         self.ttl_seconds = ttl_seconds
         self.max_entries = max_entries
@@ -22,10 +23,11 @@ class InMemoryIdempotencyStore(Generic[T]):
         self._lock = Lock()
         self._async_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
-    # 単調時計で期限を判定し、期限内の結果を読み出す。
+    # 同一プロセスの期限内の結果を返し、未登録または期限切れなら None を返す。
     def get(self, key: str) -> T | None:
         now = time.monotonic()
         with self._lock:
+            # 期限を整理してからキーを読み、同じロック内で使用順を更新する。
             self._purge(now)
             value = self._items.get(key)
             if value is None:
@@ -41,13 +43,14 @@ class InMemoryIdempotencyStore(Generic[T]):
     def put(self, key: str, value: T) -> None:
         now = time.monotonic()
         with self._lock:
+            # 期限切れを先に取り除くので、件数制限で有効な古い項目を余計に破棄しない。
             self._purge(now)
             self._items[key] = (now, value)
             self._items.move_to_end(key)
             while len(self._items) > self.max_entries:
                 self._items.popitem(last=False)
 
-    # 同じキーの処理を直列化し、戻り値とキャッシュ再利用の有無を返す。
+    # キーごとに成功結果を再利用し、(結果, 再利用したか) を返す。失敗・キャンセルは呼び出し元に伝え、保存しない。
     async def execute(
         self,
         key: str,
@@ -58,6 +61,7 @@ class InMemoryIdempotencyStore(Generic[T]):
         if existing is not None:
             return existing, True
 
+        # まだ結果がなければ同一キーの実行をまとめる。処理中だけ強参照を持つため未使用のロックが残らない。
         async_lock = self._async_locks.get(key)
         if async_lock is None:
             async_lock = asyncio.Lock()
