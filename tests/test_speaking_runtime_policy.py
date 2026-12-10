@@ -3,6 +3,7 @@ from app.features.speech_to_text import FasterWhisperRuntime
 from app.features.speech_to_text.runtime_policy import speaking_runtime
 
 
+# 말하기 정책이 공유 음성 모델과 다르면 별도 런타임을 고르되, 선택 과정에서 어느 모델도 로드하지 않는지 확인한다.
 def test_speaking_selected_runtime_is_scoped_and_lazy():
     # 준비
     config = Settings.model_construct(
@@ -23,6 +24,7 @@ def test_speaking_selected_runtime_is_scoped_and_lazy():
     assert shared._model is None and selected._model is None
 
 
+# 말하기와 공용 모델·스레드 설정이 같으면 기존 런타임을 재사용하는지 확인한다.
 def test_equal_runtime_policy_reuses_existing_model_without_duplicate_load():
     # 준비
     config = Settings.model_construct(
@@ -39,6 +41,7 @@ def test_equal_runtime_policy_reuses_existing_model_without_duplicate_load():
     assert selected is shared
 
 
+# 공용 음성 전사와 말하기 주입 경계가 각각 예정된 런타임을 받고, 음성 근거 수집도 활성 상태인지 점검한다.
 def test_effective_di_preserves_other_features_runtime():
     # 준비: 업무 STT adapter가 제거돼도 기술 런타임 선택은 그대로 유지한다.
     from app.api import dependencies as d

@@ -17,6 +17,7 @@ if __package__ in {None, ""}:
 from scripts import qa_campaign_integration as bootstrap
 
 
+# 지정 격리 QA 사용자의 현재 선행 상태를 확인하고 브라우저 검증용 프로필만 한 번 준비한다. 실행 여부와 전후 상태를 파일로 남긴다.
 def prepare(directory: Path, user_id: int) -> dict[str, object]:
     directory = directory.resolve()
     manifest = bootstrap._owned_manifest(directory)
@@ -29,6 +30,7 @@ def prepare(directory: Path, user_id: int) -> dict[str, object]:
         raise ValueError("One-shot fixture already applied")
     private = json.loads((directory / "secrets.private.json").read_text(encoding="utf-8"))
 
+    # 캠페인과 연결 정보를 다시 지정하지 않고 동일한 소유 확인을 쓰는 QA DB 도우미로 쿼리를 전달한다.
     def query(sql: str) -> str:
         return bootstrap._qa_mysql_query(manifest, private, sql)
 
@@ -60,6 +62,8 @@ def prepare(directory: Path, user_id: int) -> dict[str, object]:
         "AND p.state='LEVEL_TEST_REQUIRED' AND p.base_level_score IS NULL; "
         "SELECT ROW_COUNT(); COMMIT;"
     ).splitlines()
+
+    # 기대했던 원본 행 하나만 변경됐는지 확인한 뒤 변경 상태를 다시 읽어 검증한다.
     if rows != ["1"]:
         raise RuntimeError("Exact QA profile compare-and-set failed")
     after = query(
@@ -68,6 +72,8 @@ def prepare(directory: Path, user_id: int) -> dict[str, object]:
     ).split("\t")
     if after != ["CALIBRATING", "30"]:
         raise RuntimeError("QA profile postcondition failed")
+
+    # DB의 후조건을 확인한 뒤에만 선행 상태가 준비됐다는 파일을 남긴다.
     result: dict[str, object] = {
         "campaign": manifest["campaign"],
         "database": manifest["names"]["database"],

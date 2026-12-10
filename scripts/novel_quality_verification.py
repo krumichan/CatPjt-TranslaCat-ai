@@ -60,6 +60,7 @@ SAFE_HEADERS = {
 }
 
 
+# 합성 응답에서 허용한 기술 필드와 결과만 파일로 보존하고 기록 경로를 반환한다.
 def preserve_response(ledger: CampaignLedger, attempt: int, response: Any) -> Path:
     # 합성 QA 응답만 보존한다. 요청 본문/인증 헤더/키는 포함하지 않고 decode 이전 원자료를 남긴다.
     content = response.model_dump(mode="json")
@@ -72,6 +73,7 @@ def preserve_response(ledger: CampaignLedger, attempt: int, response: Any) -> Pa
     return path
 
 
+# 등록한 모델과 토큰 범위로 보수적 예산을 계산한다. 평가 전용 가격은 해당 호출에서 명시해야 사용할 수 있다.
 def text_reservation(
     model: str, inp: int, out: int, *, evaluator_only: bool = False
 ) -> Reservation:
@@ -87,6 +89,7 @@ def text_reservation(
 
 
 class QualityLedger(CampaignLedger):
+    # 공통 캠페인의 고정 상한으로 원장을 연다. 단계 정책을 사용하면 경로·지문 한 쌍과 이전 기록을 함께 검증한다.
     def __init__(
         self,
         path: Path = ROOT / "ledger.json",
@@ -101,6 +104,8 @@ class QualityLedger(CampaignLedger):
         super().__init__(
             path, "novel-quality-first-20261004", limits=LIMITS, stop_on_caller_cancel=False
         )
+
+        # 기존 사용이 없는 원장만 단계 설정을 초기화할 수 있다. 열려 있는 원장은 저장 한도와 요청 정책을 그대로 대조한다.
         with self.lock:
             state = self._read()
             if "explorationLimits" not in state:
@@ -116,6 +121,7 @@ class QualityLedger(CampaignLedger):
             if self.stage_budget_path is not None:
                 self._stage_budget(state)
 
+    # 잠금 아래에서 단계 정책의 해시·조합·예산과 이전 시도 범위를 검증한 뒤 적용할 정책을 반환한다.
     def _stage_budget(self, state: dict[str, Any]) -> dict[str, Any]:
         # 불변 admission과 종료된 선행 장부를 대조한다. 파일 소실도 허용하지 않는다.
         try:
@@ -125,6 +131,8 @@ class QualityLedger(CampaignLedger):
             guard = json.loads(raw)
         except (OSError, ValueError, AttributeError) as exc:
             raise CampaignBudgetExceeded("STAGE_ADMISSION_UNREADABLE") from exc
+
+        # 파일 바이트의 지문을 검증한 뒤 이 캠페인에 적용할 수 있는 작업 조합과 값 범위를 검사한다.
         numeric = ("startUsd", "maxUsd", "protectedRemainingUsd")
         integers = ("startAttempts", "maxStarts")
         if (
@@ -149,6 +157,8 @@ class QualityLedger(CampaignLedger):
             or guard["maxStarts"] > self.limits["starts"]
         ):
             raise CampaignBudgetExceeded("STAGE_ADMISSION_INVALID")
+
+        # 시작 지점까지 모든 호출이 종료됐고 승인 당시의 원장 지문과 누적 비용을 유지하는지 확인한다.
         boundary = guard["startAttempts"]
         prior = state["calls"][:boundary]
         prior_hash = hashlib.sha256(
@@ -163,6 +173,8 @@ class QualityLedger(CampaignLedger):
             )
         ):
             raise CampaignBudgetExceeded("STAGE_PRIOR_LEDGER_MISMATCH")
+
+        # 단계 경계 이후의 호출도 같은 정책으로 예약한 작업인지 확인해야 다른 실행의 사용량을 섞지 않는다.
         for call in state["calls"][boundary:]:
             if (
                 call["metadata"].get("stageBudgetId") != guard["stageId"]
@@ -173,6 +185,7 @@ class QualityLedger(CampaignLedger):
                 raise CampaignBudgetExceeded("STAGE_FOREIGN_CALL")
         return guard
 
+    # 명시한 단계의 사용량을 공통 원장에 예약하고 시도 번호를 반환한다. 별도 정책이 있으면 결정 단계에서 함께 검사한다.
     def reserve(
         self, task: str, model: str, amount: Reservation, *, metadata: dict[str, Any] | None = None
     ) -> int:
@@ -205,6 +218,8 @@ class QualityLedger(CampaignLedger):
                     "stageBudgetId": guard["stageId"],
                     "stageBudgetSha256": self.stage_budget_sha256,
                 }
+
+            # 정확한 단계 정책을 통과해도 탐색이라면 최종 검증에 보존할 예산을 침범하는지 확인한다.
             if phase not in FINAL_PHASES:
                 exploratory = {
                     "calls": [
@@ -221,6 +236,7 @@ class QualityLedger(CampaignLedger):
                     raise CampaignBudgetExceeded("FINAL_RESERVE_PROTECTED")
             return super().reserve(task, model, amount, metadata=metadata)
 
+    # 해당 시도의 기존 증빙에 새 관측값을 병합하고 같은 잠금 안에서 저장한다.
     def annotate(self, attempt: int, evidence: dict[str, Any]) -> None:
         with self.lock:
             state = self._read()
@@ -232,6 +248,7 @@ class ProviderSlotsFull(Exception):
     status_code = 429
 
 
+# 지정 루트의 프로세스 간 공급자 슬롯 하나를 확보한다. 즉시 실행 방식에서는 포화 시 429를 전달하고 종료 시 잠금을 반환한다.
 @asynccontextmanager
 async def provider_slot(root: Path = ROOT, maximum: int = 10, *, wait: bool = True):
     if not 1 <= maximum <= 10:
@@ -252,6 +269,8 @@ async def provider_slot(root: Path = ROOT, maximum: int = 10, *, wait: bool = Tr
                 if not wait:
                     raise ProviderSlotsFull("GLOBAL_PROVIDER_SLOTS_FULL")
                 await asyncio.sleep(0.02)
+
+        # 잠금 확보가 끝나야 호출자에게 실행을 넘긴다. 호출 실패나 취소 뒤에도 보유한 잠금을 반환한다.
         yield
     finally:
         if held is not None:
@@ -259,6 +278,7 @@ async def provider_slot(root: Path = ROOT, maximum: int = 10, *, wait: bool = Tr
 
 
 class LiveResponses:
+    # 원장과 지정 단계로 실제 QA 응답 실행기를 구성한다. 전달받은 원장이 있으면 같은 예산을 공유한다.
     def __init__(self, *, phase: str, concurrency: int = 2, ledger: QualityLedger | None = None):
         from app.ai.providers.openai.client import OpenAIService
 
@@ -271,6 +291,7 @@ class LiveResponses:
     async def close(self):
         await self.service.shutdown()
 
+    # 명시한 모델·추론·스키마로 공급자의 응답을 한 번 읽는다. 예산, 원본 증빙, 지연을 같은 시도에 연결하고 파싱한 결과를 반환한다.
     async def create(
         self,
         *,
@@ -321,6 +342,8 @@ class LiveResponses:
                     "requestSha256": hashlib.sha256(encoded).hexdigest(),
                 },
             )
+
+            # 예약에 성공한 뒤 실제 실행 시간과 동시 호출 수를 기록해 슬롯 대기를 따로 계측한다.
             started = time.monotonic()
             self.active += 1
             self.maximum_active = max(self.maximum_active, self.active)
@@ -346,6 +369,8 @@ class LiveResponses:
                         else None
                     ),
                 )
+
+                # 구조 검증에 실패하더라도 실제 수신 내용과 기술 헤더를 조사할 수 있게 응답을 먼저 보존한다.
                 response = raw.parse()
                 if hasattr(response, "__await__"):
                     response = await response
@@ -377,6 +402,8 @@ class LiveResponses:
                     if usage
                     else None
                 )
+
+                # 응답 증거를 저장한 후에 디코딩하고 정상 완료인 경우에만 관측 비용을 정산한다.
                 output = decode_profile_response(response, structured=schema is not None)
                 self.ledger.finish(
                     attempt,
@@ -406,6 +433,7 @@ class LiveResponses:
                 self.active -= 1
 
 
+# 고정 소설 문장으로 모델·추론 설정별 실행을 확인한다. 실패를 유형으로 남기고 다음 사례를 이어 가며 연결을 닫는다.
 async def smoke():
     runner = LiveResponses(phase="smoke", concurrency=1)
     cases = [
@@ -443,6 +471,7 @@ async def smoke():
                 results.append(
                     {"requestedModel": model, "effort": effort, "error": type(exc).__name__}
                 )
+            # 사례마다 결과를 저장해 전체 실행 중간에 종료되더라도 앞선 결과를 보존한다.
             atomic_json(ROOT / "model-support-smoke.json", results)
             print(
                 json.dumps(

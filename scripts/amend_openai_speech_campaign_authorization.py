@@ -21,6 +21,7 @@ NEW_NORMAL_ADMISSION_USD = 190.0
 NEW_EXCLUSIVE_AUTHORIZATION_USD = 200.0
 
 
+# 대상 QA 원장의 달러 한도만 기존 승인에 맞추고 원본 바이트와 변경 이벤트를 별도로 저장한다. 이미 수정됐거나 호출이 진행 중이면 오류를 낸다.
 def amend(ledger_path: Path, revision_dir: Path) -> dict:
     ledger_path = ledger_path.resolve()
     revision_dir = revision_dir.resolve()
@@ -28,6 +29,8 @@ def amend(ledger_path: Path, revision_dir: Path) -> dict:
         raise ValueError("Unexpected campaign ledger")
     if revision_dir.exists():
         raise ValueError("Authorization revision already exists")
+
+    # 예상한 경로와 새 보관 경로를 먼저 검사한다. 그 뒤 잠금 안에서 기존 한도와 원장 상태를 다시 읽어 다른 기록과 경쟁하지 않게 한다.
     with FileLock(str(ledger_path) + ".lock"):
         raw = ledger_path.read_bytes()
         state = json.loads(raw)
@@ -40,6 +43,8 @@ def amend(ledger_path: Path, revision_dir: Path) -> dict:
         total = CampaignLedger.totals(state)
         if total["usd"] >= NEW_NORMAL_ADMISSION_USD:
             raise ValueError("Current exposure already exceeds new admission")
+
+        # 한도와 진행 중 호출을 확인한 뒤 원본을 먼저 보존한다. 이 바이트 지문을 변경 이벤트의 기준으로 기록한다.
         revision_dir.mkdir(parents=True, exist_ok=False)
         snapshot = revision_dir / "budget-ledger-before-authorization.json"
         snapshot.write_bytes(raw)
@@ -55,6 +60,8 @@ def amend(ledger_path: Path, revision_dir: Path) -> dict:
             "exposureAtAmendmentUsd": total["usd"],
             "nonDollarLimitsUnchanged": True,
         }
+
+        # 이전 원장을 보존한 뒤 달러 한도와 이벤트를 함께 기록하고, 같은 이벤트를 보관 폴더에도 남긴다.
         state["limits"] = {**state["limits"], "usd": NEW_NORMAL_ADMISSION_USD}
         state.setdefault("authorizationEvents", []).append(event)
         atomic_json(ledger_path, state)
@@ -62,6 +69,7 @@ def amend(ledger_path: Path, revision_dir: Path) -> dict:
         return event
 
 
+# 대상 QA 원장과 변경 보관 경로를 받아 한도 변경을 한 번 실행하고 변경한 캠페인과 금액을 출력한다.
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ledger", type=Path, required=True)

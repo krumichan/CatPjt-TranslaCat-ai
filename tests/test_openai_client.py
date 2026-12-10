@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 from app.ai.providers.openai.client import OpenAIService
 
 
+# 일반 텍스트 생성이 합성 SDK 응답을 한 번 읽고, 완료 상태와 사용량·모델·걸린 시간을 반환하는지 확인한다.
 def test_general_text_generation_records_latency_and_usage_without_live_provider():
     # 준비: 실제 API 대신 완료 응답과 사용량을 반환하는 클라이언트를 주입한다.
     create = AsyncMock(

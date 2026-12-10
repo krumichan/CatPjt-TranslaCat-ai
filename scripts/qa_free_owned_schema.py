@@ -27,6 +27,7 @@ COACHING_SCHEMA = "translacat_qa_openai_speech_campaign_20260920_coaching_v1"
 COACHING_RETEST_SCHEMA = "translacat_qa_openai_speech_campaign_20260920_coaching_v1_retest"
 
 
+# 이미 관리하는 격리 QA 컨테이너 안에 추가 스키마를 한 번 준비하고 새 런타임 경로·저장 상태를 기록한다. 기존 사용자나 세션 행은 복사하지 않는다.
 def prepare(
     campaign: Path,
     *,
@@ -58,6 +59,8 @@ def prepare(
         or manifest["ports"]["mysql"] != 13318
     ):
         raise ValueError("Original QA owner/server boundary mismatch")
+
+    # 원래 환경의 소유자와 서버를 검증한 뒤 새 스키마 전용 폴더와 Redis DB를 결정한다.
     directory = (
         "free-coaching-v1-retest-owned-qa"
         if coaching_v1_retest
@@ -87,9 +90,12 @@ def prepare(
     ).stdout.strip()
     if actual != expected_id:
         raise ValueError("Owned MySQL container identity changed")
+
+    # 매니페스트와 실제 컨테이너를 비교한 뒤 승인된 QA 연결용 값을 메모리로 읽는다.
     private = json.loads((original / "secrets.private.json").read_text(encoding="utf-8"))
     environment = {**os.environ, "MYSQL_PWD": private["QA_DB_ROOT_PASSWORD"]}
 
+    # 선택한 격리 컨테이너에서 준비 쿼리를 실행하고 텍스트를 돌려준다. 실패한 출력 원문은 호출자 오류에 넣지 않는다.
     def query(sql: str) -> str:
         completed = subprocess.run(
             [
@@ -131,6 +137,8 @@ def prepare(
         "source": "new schema, no copied users/sets/session9",
         "status": "PREPARED_NOT_CREATED",
     }
+
+    # 새 스키마가 만들어지기 전에 준비 상태를 기록하고, 생성 직후에는 아직 설정되지 않은 상태를 남긴다.
     atomic_json(target / "manifest.json", evidence)
     query(f"CREATE DATABASE `{schema}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")
     evidence["status"] = "SCHEMA_CREATED_NOT_CONFIGURED"
@@ -140,6 +148,7 @@ def prepare(
     if schema not in query("SHOW DATABASES").splitlines():
         raise RuntimeError("New QA schema not visible")
 
+    # 생성과 권한 갱신을 확인한 다음 QA 설정의 연결 대상과 저장 경로만 새 디렉터리로 옮긴다.
     source = (original / "application-qa.properties").read_text(encoding="utf-8")
     if source.count(manifest["names"]["database"]) != 1:
         raise ValueError("Old database URL must be unique")
@@ -156,6 +165,8 @@ def prepare(
     }
     new_private["QA_JWT_SECRET"] = base64.b64encode(secrets.token_bytes(64)).decode("ascii")
     atomic_json(target / "secrets.private.json", new_private)
+
+    # 런타임 설정과 비공개 입력을 모두 쓴 뒤에만 정상 로그인 검증을 시작할 수 있는 단계로 바꾼다.
     evidence["status"] = "READY_FOR_FRESH_BE_AND_NORMAL_GOOGLE_LOGIN"
     evidence["storage"] = str(target / "storage")
     atomic_json(target / "manifest.json", evidence)

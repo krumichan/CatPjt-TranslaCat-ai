@@ -100,6 +100,7 @@ class VoiceStreamOpen(VoiceCamelCaseModel):
     audio_format: VoiceAudioFormat
     policy: VoiceStreamPolicy = Field(default_factory=VoiceStreamPolicy)
 
+    # 조립한 스트림 열기 요청의 대상·수동 선택·복원 언어를 검증한다. 모드와 언어가 맞지 않으면 ValueError다.
     @model_validator(mode="after")
     def validate_languages(self) -> VoiceStreamOpen:
         if self.target_language not in SUPPORTED_VOICE_LANGUAGES:
@@ -110,6 +111,8 @@ class VoiceStreamOpen(VoiceCamelCaseModel):
                 raise ValueError("manualSourceLanguage must be one of ko, ja, en in MANUAL mode")
         elif self.manual_source_language is not None:
             raise ValueError("manualSourceLanguage is only allowed in MANUAL mode")
+
+        # 복원하려는 잠금 언어는 수동 선택과 역할이 다르므로 별도로 검증한다.
         if (
             self.last_locked_language is not None
             and self.last_locked_language not in SUPPORTED_VOICE_LANGUAGES
@@ -201,6 +204,7 @@ class VoiceTranscriptPartialEvent(VoiceUtteranceEventBase):
     started_at_offset_ms: int = Field(..., ge=0)
     ended_at_offset_ms: int = Field(..., ge=0)
 
+    # 미리보기의 대상 언어가 지원 범위에 있고 번역문이 있으면 대상 언어도 있는지 검증한다.
     @model_validator(mode="after")
     def validate_preview_translation(self) -> VoiceTranscriptPartialEvent:
         if (
@@ -208,6 +212,8 @@ class VoiceTranscriptPartialEvent(VoiceUtteranceEventBase):
             and self.target_language not in SUPPORTED_VOICE_LANGUAGES
         ):
             raise ValueError("Unsupported preview targetLanguage")
+
+        # 대상 언어에 값이 있는 경우 지원 여부를 먼저 확인한다. 번역 본문만 있는 이벤트도 거부한다.
         if self.translated_text is not None and self.target_language is None:
             raise ValueError("targetLanguage is required for a translated preview")
         return self
@@ -290,6 +296,7 @@ class VoiceTranslationRetryRequest(VoiceCamelCaseModel):
     source_language: str = Field(..., min_length=2, max_length=3)
     target_language: str = Field(..., min_length=2, max_length=3)
 
+    # 재시도 요청의 원문과 대상 언어가 지원 목록에 들어야 한다. 조건을 만족한 요청을 그대로 돌려준다.
     @model_validator(mode="after")
     def validate_supported_languages(self) -> VoiceTranslationRetryRequest:
         if self.source_language not in SUPPORTED_VOICE_LANGUAGES:

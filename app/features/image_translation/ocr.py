@@ -29,6 +29,7 @@ _FORMATS = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp"}
 class ImageInputError(ValueError):
     """入力画像を処理できないときに HTTP 境界へ安全な失敗情報を渡す。"""
 
+    # HTTP 層に渡す応答ステータスとエラーコードを保持する。
     def __init__(self, status_code: int, code: str) -> None:
         super().__init__(code)
         self.status_code = status_code
@@ -61,6 +62,7 @@ class _Region:
     needs_review: bool
 
 
+# MIME と実際の形式、補正後の画像寸法を照合し、OCR 用 RGB を返す。拒否する入力は ImageInputError にする。
 def decode_image(contents: bytes, content_type: str) -> Image.Image:
     """静止画像のサイズと形式を検査し、EXIF 補正後の RGB 画像を返す。"""
     if not contents:
@@ -70,6 +72,7 @@ def decode_image(contents: bytes, content_type: str) -> Image.Image:
     if content_type not in _FORMATS.values():
         raise ImageInputError(415, "INVALID_IMAGE")
 
+    # 生の入力長と申告 MIME を確認してから画像を開く。画素の展開は実形式と寸法の確認後に行う。
     try:
         with Image.open(io.BytesIO(contents)) as source:
             # ファイルの宣言と実体を照合し、デコード前に展開サイズを制限する。
@@ -188,7 +191,7 @@ def _is_convex(points: list[Point]) -> bool:
     return True
 
 
-# 位置が重なる候補だけを統合し、別位置で反復する同一の台詞を残す。
+# 重複タイルの同じ位置にある候補を統合する。異なる位置のセリフは残し、同じ位置で認識文が食い違えば確認対象にする。
 def _merge_regions(candidates: list[_Region]) -> list[_Region]:
     # 切れていない候補を先に採用し、離れた位置の照合を避けるために縦帯で索引付けする。
     merged: list[_Region] = []
@@ -200,6 +203,8 @@ def _merge_regions(candidates: list[_Region]) -> list[_Region]:
         match = next(
             (index for index in sorted(nearby) if _same_region(merged[index], candidate)), None
         )
+
+        # 座標の照合に合格してから統合する。未確定の候補は縦帯に加えて後続タイルの比較対象にする。
         if match is None:
             index = len(merged)
             merged.append(candidate)
@@ -239,7 +244,7 @@ def _compatible_text(first: _Region, second: _Region) -> bool:
     )
 
 
-# 上下の重なりで行を作り、日本語ページでは同一行を右から読む。
+# 上から順に領域を読み、上下が重なるものを同じ行に集める。行内はページの言語に応じた方向で返す。
 def _reading_order(regions: list[_Region], language: ImageLanguage) -> list[_Region]:
     ordered: list[_Region] = []
     row: list[_Region] = []
@@ -250,6 +255,8 @@ def _reading_order(regions: list[_Region], language: ImageLanguage) -> list[_Reg
             short_height = min(
                 region.bounds[3] - region.bounds[1], anchor.bounds[3] - anchor.bounds[1]
             )
+
+            # 先頭領域との縦の重なりが足りなくなった時点で、現在の行を確定して次の行を開始する。
             if overlap < short_height * 0.35:
                 ordered.extend(_sort_row(row, language))
                 row = []

@@ -29,6 +29,7 @@ def _control() -> dict[str, Any]:
     return json.loads(_CONTROL.read_text(encoding="utf-8")) if _CONTROL.exists() else {}
 
 
+# 등록한 듣기 합성 원문에 대해 오디오 길이를 반환한다. 로컬 시험에서 길이 실패를 선택하면 짧은 값을 쓴다.
 def listening_fixture_duration(text: str) -> float | None:
     # 등록한 합성 문장의 hash만 변경한다. 다른 기능의 오디오 fixture에는 관여하지 않는다.
     key = hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -39,6 +40,7 @@ def listening_fixture_duration(text: str) -> float | None:
     return 4.0 if _control().get("failure") == "TTS_SHORT" else 10.0
 
 
+# 지원하는 듣기 단계의 로컬 대역을 재생한다. 원본 지시·메시지 계약이 맞아야 하며, 제어 조건에 따른 합성 출력이나 오류를 반환한다.
 async def execute_listening_fixture(kwargs: dict[str, Any]) -> StructuredGenerationResult | None:
     name = str(kwargs.get("schema_name_value", ""))
     stages = {
@@ -61,6 +63,8 @@ async def execute_listening_fixture(kwargs: dict[str, Any]) -> StructuredGenerat
     messages = kwargs.get("messages")
     if not isinstance(messages, list) or len(messages) != 1 or messages[0].get("role") != "user":
         raise ValueError("Listening message contract mismatch")
+
+    # 먼저 실제 요청 본문의 계약을 확인한다. 확인된 요청에 한해 대기, 일시 오류 또는 스키마 오류를 주입한다.
     control = _control()
     if stage == "generation" and control.get("failure") == "HOLD_GENERATION":
         marker = _CONTROL.with_name("listening-hold.json")
@@ -76,6 +80,7 @@ async def execute_listening_fixture(kwargs: dict[str, Any]) -> StructuredGenerat
     if control.get("failure") == "SCHEMA_INVALID":
         return StructuredGenerationResult({}, 1, 1, "test-provider", "synthetic-listening-invalid")
 
+    # 실패 시나리오를 처리한 뒤에는 추천 설명, 문제 생성 또는 의미 평가의 등록된 출력만 제공한다.
     if stage == "explanation":
         output = {
             "explanation": "최근 합성 학습 근거에서 이 항목을 더 연습할 수 있습니다.",

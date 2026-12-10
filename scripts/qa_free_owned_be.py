@@ -30,6 +30,7 @@ from scripts.qa_free_owned_schema import (
 )
 
 
+# 현재 소유 증빙으로 확인한 격리 BE만 중지하고 선택된 QA 스키마의 BE를 기동한다. 준비 상태를 단계별 파일에 기록하고 건강 응답까지 확인한다.
 def launch(
     campaign: Path,
     be_repository: Path,
@@ -88,6 +89,8 @@ def launch(
         or prior_manifest["owner"] != owner["owner"]
     ):
         raise ValueError("Exact owned QA runtime boundary required")
+
+    # 대상 스키마의 상태를 확인한 뒤 이전 프로세스의 실행 파일과 QA 설정이 기록과 같은지 대조한다.
     prior = prior_manifest["beProcess"]
     process = psutil.Process(int(prior["pid"]))
     command = process.cmdline()
@@ -106,6 +109,8 @@ def launch(
         or Path(process.exe()).resolve() != Path(prior.get("command", command)[0]).resolve()
     ):
         raise ValueError("Port owner is not the recorded QA BE; refusing shutdown")
+
+    # 종료 대상을 검증한 뒤 원본 QA 스키마에 아직 진행 중인 출제가 있는지 확인한다.
     original_schema = (
         prior_manifest["database"]
         if revision_retest or coaching_v1 or coaching_v1_retest
@@ -146,11 +151,14 @@ def launch(
     java = Path(prior.get("command", command)[0]).resolve()
     if not java.is_file():
         raise ValueError("Owned QA Java executable absent")
+
+    # 이전 작업이 안전하게 정지할 수 있고 새 실행 파일까지 준비됐을 때만 기존 프로세스를 종료한다.
     process.terminate()
     process.wait(timeout=30)
     manifest.update(status="ORIGINAL_QA_BE_STOPPED_NEW_NOT_STARTED", stoppedOwnedPid=process.pid)
     atomic_json(manifest_path, manifest)
 
+    # 종료 완료를 먼저 기록한 뒤 새 프로세스에 필요한 환경만 구성한다.
     private = json.loads((fresh / "secrets.private.json").read_text(encoding="utf-8"))
     platform_keys = {
         "SYSTEMROOT",
@@ -197,6 +205,8 @@ def launch(
         beProcess={"pid": new.pid, "jarSha256": jar_sha, "profile": "qa", "database": schema},
     )
     atomic_json(manifest_path, manifest)
+
+    # 새 PID와 설정 지문을 기록한 다음 건강 조회를 시작해 성공 상태를 실제 프로세스에 연결한다.
     url = "http://127.0.0.1:18083/api/v1/health"
     for _ in range(90):
         if new.poll() is not None:

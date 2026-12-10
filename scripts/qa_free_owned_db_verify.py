@@ -22,6 +22,7 @@ from scripts.qa_free_owned_schema import (
 )
 
 
+# 안전 조건이 일치하는 격리 QA DB에서 지정 FREE 세션, 평가·코칭·활동 행을 읽어 파일을 만든다. 소유자 기대값을 넘기면 일치 여부도 검사한다.
 def verify(
     campaign: Path,
     session_id: int,
@@ -59,6 +60,8 @@ def verify(
         else "free-v3-owned-qa"
     )
     fresh = campaign / "closure-20260920-v1" / directory
+
+    # 정확히 하나의 QA 스키마 경로를 선택한 뒤 기존 실행의 소유권과 현재 상태가 맞는지 대조한다.
     owner = json.loads((original / "manifest.json").read_text(encoding="utf-8"))
     manifest = json.loads((fresh / "manifest.json").read_text(encoding="utf-8"))
     if (
@@ -80,9 +83,12 @@ def verify(
     ).stdout.strip()
     if actual != manifest["mysqlContainerId"]:
         raise ValueError("QA MySQL owner changed")
+
+    # 매니페스트의 컨테이너 ID가 실제 값과 일치한 뒤에만 비공개 조회 환경을 구성한다.
     private = json.loads((fresh / "secrets.private.json").read_text(encoding="utf-8"))
     environment = {**os.environ, "MYSQL_PWD": private["QA_DB_PASSWORD"]}
 
+    # 이미 확인된 QA 컨테이너와 스키마에 읽기용 검증 쿼리를 실행하고 탭으로 분리한 행을 반환한다.
     def query(sql: str) -> list[list[str]]:
         result = subprocess.run(
             [
@@ -109,6 +115,7 @@ def verify(
             raise RuntimeError("Owned QA read-only SELECT failed; SQL output suppressed")
         return [line.split("\t") for line in result.stdout.strip().splitlines()]
 
+    # 대상 세션을 기준으로 턴, 평가, 코칭, 프로필·활동의 기존 저장 상태를 순서대로 수집한다.
     sessions = query(
         "SELECT id,practice_mode,status,evaluation_status,completed_turns,total_duration_seconds,"
         "result_kind,result_policy_version "
@@ -153,6 +160,8 @@ def verify(
     )
     if expected_public_id is not None and not owner_matches:
         raise ValueError("Browser Google identity does not own the QA session")
+
+    # 기대 소유자를 검증한 다음에만 모든 관측을 모아 새로운 증빙 파일로 저장한다.
     result: dict[str, object] = {
         "owner": manifest["owner"],
         "schema": schema,

@@ -67,6 +67,7 @@ be speaking and sourceText may end mid-sentence.
 """.strip()
 
 
+# 현재 발화와 선택적 앞 문장을 별도의 JSON 필드로 전달하는 프롬프트를 만든다. 앞 문장은 지정된 길이의 끝부분만 덧붙인다.
 def build_voice_translation_prompt(
     *,
     source_text: str,
@@ -79,6 +80,8 @@ def build_voice_translation_prompt(
         "targetLanguage": target_language,
         "sourceText": source_text,
     }
+
+    # 현재 번역 대상은 그대로 두고 선택적으로 제공한 이전 발화만 길이를 줄여 문맥에 넣는다.
     if previous_source_text:
         context = previous_source_text.strip()[-VOICE_TRANSLATION_CONTEXT_MAX_CHARS:]
         if context:

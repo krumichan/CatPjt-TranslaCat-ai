@@ -17,6 +17,7 @@ TASKS = {
 }
 
 
+# 명시된 합성 말하기 호출의 단계별 모델 결과를 반환한다. 주제·언어가 맞지 않으면 None을 반환하고 지정된 시험 오류는 호출자에 전달한다.
 async def execute_speaking_runtime_fixture(kwargs):
     stage = TASKS.get(kwargs.get("schema_name_value"))
     if stage is None:
@@ -36,6 +37,8 @@ async def execute_speaking_runtime_fixture(kwargs):
     control = (
         json.loads(control_path.read_text(encoding="utf-8-sig")) if control_path.exists() else {}
     )
+
+    # 요청이 합성 조건에 맞는 것부터 확인하고, 설정이 현재 단계에만 적용되도록 오류를 선택한다.
     scenario = control.get("scenario", "normal")
     if control.get("stage") not in (None, stage):
         scenario = "normal"

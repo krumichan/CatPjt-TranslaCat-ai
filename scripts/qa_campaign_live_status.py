@@ -16,6 +16,7 @@ if __package__ in {None, ""}:
 from scripts import qa_campaign_integration as bootstrap
 
 
+# 소유한 브라우저 QA 세트의 진행 상태와 음원·평가 존재 여부만 읽어 출력한다. 원문, 답안 및 저장 키는 포함하지 않는다.
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--environment", type=Path, required=True)
@@ -39,6 +40,8 @@ def main() -> None:
     )
     if owner.strip() != "1":
         raise ValueError("The exact Listening set does not belong to the browser QA user")
+
+    # 캠페인과 세트의 소유자를 먼저 확인한 뒤 해당 세트의 상태와 안전한 음원 지표를 읽는다.
     set_row = bootstrap._qa_mysql_query(
         manifest,
         private,
@@ -66,6 +69,8 @@ def main() -> None:
                 "audioChecksumPresent": checksum != "NONE",
             }
         )
+
+    # 문항 상태와 별도인 과제 응답의 평가·재시도 상태를 같은 세트로 제한해 읽는다.
     response_rows = bootstrap._qa_mysql_query(
         manifest,
         private,

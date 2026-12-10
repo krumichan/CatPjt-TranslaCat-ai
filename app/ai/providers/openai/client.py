@@ -67,6 +67,7 @@ class OpenAIService:
         if self.ready:
             _ = self.client
 
+    # 만들어 둔 비동기 SDK 클라이언트를 닫고 참조를 지운다. 클라이언트를 사용한 적이 없으면 반환한다.
     async def shutdown(self) -> None:
         if self._client is None:
             return
@@ -178,6 +179,7 @@ class OpenAIService:
         )
         return result.data
 
+    # 이미지와 MIME 및 프롬프트를 같은 요청에 담아 레지스트리의 작업으로 실행한다. 응답과 해당 호출의 진단 정보를 반환한다.
     async def call_with_image_with_metadata(
         self,
         type_name: str,
@@ -188,6 +190,8 @@ class OpenAIService:
     ) -> StructuredGenerationResult:
         encoded = base64.b64encode(image_bytes).decode("ascii")
         image_url = f"data:{mime_type};base64,{encoded}"
+
+        # 데이터 URL에 실제 이미지 형식을 포함한 뒤 텍스트와 이미지가 같은 사용자 입력 안에 오도록 조립한다.
         user_input = [
             {
                 "role": "user",
@@ -208,6 +212,7 @@ class OpenAIService:
             schema=schema,
         )
 
+    # 발화와 이전 문맥을 받아 번역 결과·읽기 토큰·사용량을 반환한다. 검증할 수 없는 모델 결과는 예외로 전파한다.
     async def translate_voice_utterance(
         self,
         *,
@@ -229,6 +234,8 @@ class OpenAIService:
                 data=prompt,
                 schema=schema,
             )
+
+            # 요청 결과를 스키마로 다시 검사한 뒤 읽기 토큰과 모델 사용량을 공통 응답에 옮긴다.
             payload = VoiceTranslationProviderPayload.model_validate(result.data)
             return VoiceTranslationGenerationResult(
                 translated_text=payload.translated_text,
@@ -249,6 +256,7 @@ class OpenAIService:
             logger.warning("Voice translation provider call failed")
             raise
 
+    # 등록된 작업의 프롬프트·모델·토큰 한도로 Responses를 호출한다. 타입·응답 구조가 맞지 않으면 오류를 전달한다.
     async def _create_response(
         self,
         *,
@@ -263,6 +271,7 @@ class OpenAIService:
                 detail=f"Invalid type: {type_name}",
             )
 
+        # 유효한 작업을 확인한 다음 모델과 출력 제약을 하나의 호출 구성으로 확정한다.
         policy = get_task_model_policy(type_name)
         model = get_model_name_for_task(type_name)
         text_config = build_openai_text_config(
@@ -309,6 +318,7 @@ class OpenAIService:
                     )
                 data = data["items"]
 
+            # 배열 래퍼를 검증한 뒤 같은 응답의 사용량과 종료 사유를 추출한다. 추가 요청은 하지 않는다.
             usage = getattr(response, "usage", None)
             incomplete = getattr(response, "incomplete_details", None)
             incomplete_reason = (

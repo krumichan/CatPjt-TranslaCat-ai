@@ -39,6 +39,7 @@ async def analyze_receipt(
     )
 
 
+# 생략한 옵션은 기본값을 사용한다. JSON 객체를 검증된 영수증 분석 옵션으로 변환하고 잘못된 값은 400으로 전달한다.
 def _parse_options(options: str | None) -> ReceiptAnalysisOptions:
     if not options:
         return ReceiptAnalysisOptions()
@@ -51,6 +52,7 @@ def _parse_options(options: str | None) -> ReceiptAnalysisOptions:
             detail="options는 JSON 문자열이어야 합니다.",
         ) from exc
 
+    # JSON을 읽은 뒤 객체인지 먼저 확인한다. 이어지는 모델 검증은 옵션 필드의 범위를 검사한다.
     if not isinstance(data, dict):
         raise HTTPException(
             status_code=400,

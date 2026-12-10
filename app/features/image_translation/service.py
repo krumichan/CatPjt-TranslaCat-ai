@@ -41,6 +41,7 @@ class ImageOcrUnavailable(RuntimeError):
 class ImageTranslationService:
     """OCR 領域と翻訳を結び付け、回やジョブの状態を持たずにページ処理を行う。"""
 
+    # OCR と翻訳の依存先を保持し、このサービスで並列に処理できるページ数を制限する。
     def __init__(self, ocr: ImageOcr, translation: TextTranslation) -> None:
         self._ocr = ocr
         self._translation = translation
@@ -109,7 +110,7 @@ class ImageTranslationService:
             result.retryable = translation_failed
         return result
 
-    # アイテムの位置を維持し、失敗した単位だけを未翻訳のまま残す。
+    # 確認済み領域だけを翻訳し、ページ内の元の番号から翻訳文への対応を返す。失敗した組は未翻訳で残す。
     async def _translate_confirmed_regions(
         self, regions: list[_Region], target_language: ImageLanguage
     ) -> dict[int, str]:
@@ -136,6 +137,7 @@ class ImageTranslationService:
                 logger.warning("Page translation batch failed. error_type=%s", type(exc).__name__)
                 continue
 
+            # この組の件数と値を検査した後で、元の領域番号に翻訳文を戻す。
             translations.update(
                 (index, value) for (index, _), value in zip(chunk, values, strict=True)
             )

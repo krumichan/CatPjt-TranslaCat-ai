@@ -15,6 +15,7 @@ from scripts.synthetic_paths import synthetic_runtime_directory
 _TEST_ROOT = synthetic_runtime_directory()
 
 
+# 검증 전용 읽기 스키마의 단계별 고정 출력을 만든다. 로컬 실행과 입력 계약을 확인하고 격리 폴더에 단계 집계를 기록한다.
 async def execute_practice_fixture(kwargs: dict[str, Any]) -> StructuredGenerationResult | None:
     if not str(kwargs.get("schema_name_value", "")).startswith("practice_"):
         return None
@@ -53,6 +54,8 @@ async def execute_practice_fixture(kwargs: dict[str, Any]) -> StructuredGenerati
     stats[stage] = stats.get(stage, 0) + 1
     _TEST_ROOT.mkdir(parents=True, exist_ok=True)
     stats_path.write_text(json.dumps(stats), encoding="utf-8")
+
+    # 단계 호출 횟수를 먼저 기록한 후, 두 번째 지문의 지연이나 검증 결과 연결 실패를 선택적으로 재현한다.
     if (
         control.get("mode") == payload.get("mode")
         and control.get("failure") == "HOLD_P2_PASSAGE"
@@ -75,6 +78,7 @@ async def execute_practice_fixture(kwargs: dict[str, Any]) -> StructuredGenerati
             {"verdicts": []}, 1, 1, "test-provider", "synthetic-reading-invalid-binding"
         )
 
+    # 합성 오류를 처리한 뒤 각 단계의 정상 결과를 만든다. 지문·문항·검증을 요청에서 받은 식별자에 연결한다.
     if stage == "passage":
         passage = (
             "Mina put a raincoat by the door. The sky grew dark.\n\n"

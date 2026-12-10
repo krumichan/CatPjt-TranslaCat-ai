@@ -24,11 +24,19 @@ PURCHASES = [
 ]
 
 
+# 상세 구매와 요약 대상 거래가 여러 달에 흩어진 591건짜리 반년 요청을 만든다. 반환 전에 요청 스키마를 검증한다.
 def half_year_request() -> SpendingAnalysisRequest:
     data = request_data()
     transactions = [
-        {"refId": f"tx-{index}", "date": f"2026-{month:02}-05", "title": title,
-         "storeName": None, "category": category, "memo": memo, "amount": str(index * 1000)}
+        {
+            "refId": f"tx-{index}",
+            "date": f"2026-{month:02}-05",
+            "title": title,
+            "storeName": None,
+            "category": category,
+            "memo": memo,
+            "amount": str(index * 1000)
+        }
         for index, (month, category, title, memo) in enumerate(PURCHASES, 1)
     ]
     # 같은 구매 묶음의 금액을 첫 달에 몰아넣는 회귀와 긴 기간의 참조 한도를 함께 잡는다.
@@ -41,10 +49,18 @@ def half_year_request() -> SpendingAnalysisRequest:
         })
     for index, item in enumerate((row for row in transactions[:8] if row["refId"] != "tx-2"), 585):
         transactions.append({**item, "refId": f"tx-{index}", "date": item["date"][:8] + "18"})
+
+    # 상세·반복·요약 대상이 모두 들어간 뒤에 실제 행으로 합계를 계산해 기간과 커버리지 계약을 맞춘다.
     data.update(
-        periodType="HALF_YEARLY", month=None, half=2, locale="ja",
-        periodStart="2026-07-01", periodEndExclusive="2027-01-01", previousPeriod=None,
-        transactions=transactions, transactionCount=591,
+        periodType="HALF_YEARLY",
+        month=None,
+        half=2,
+        locale="ja",
+        periodStart="2026-07-01",
+        periodEndExclusive="2027-01-01",
+        previousPeriod=None,
+        transactions=transactions,
+        transactionCount=591,
         totalExpense=str(sum(Decimal(item["amount"]) for item in transactions)),
         coverage={"analyzedTransactionCount": 591, "totalTransactionCount": 591,
                   "isPartial": False, "reason": None},
@@ -52,12 +68,15 @@ def half_year_request() -> SpendingAnalysisRequest:
     return SpendingAnalysisRequest.model_validate(data)
 
 
+# 상세 구매마다 검토 결과를 만들고, 절감 추정 가능한 두 항목에만 절감 대상 참조를 부여한다.
 def wide_review() -> dict:
     draft = coaching()
     draft["summary"] = (
         "日常支出に加えて、飲み物、洗濯用品、動画視聴や移動の選び方にも見直せる余地がありました。"
         "選んだ買い物の用途と次回の代替手段を取引ごとに整理しました。"
     )
+
+    # 모든 의견에 실제 거래 참조를 붙이고, 추정 근거가 있는 항목만 별도로 표시한다.
     draft["findings"] = []
     for index, (_, _, title, _) in enumerate(PURCHASES, 1):
         ref = f"tx-{index}"
@@ -79,6 +98,7 @@ def wide_review() -> dict:
     return draft
 
 
+# 반년치 초안에서 누락된 분류와 월의 소비 선택을 검토가 보완하고, 근거와 절감 합계도 다시 확인되는지 검증한다.
 @pytest.mark.asyncio
 async def test_half_year_review_can_add_missed_choices_from_other_areas_and_months():
     # 준비: 초안은 장식 한 건에 집중하고 검토 결과는 빠진 일곱 소비 습관을 제안한다.
@@ -121,6 +141,7 @@ async def test_half_year_review_can_add_missed_choices_from_other_areas_and_mont
     assert result.savings and result.savings.estimate == "18000"
 
 
+# 참조 문자열 형식이 맞더라도 실제 요청이나 검토에 제시되지 않은 거래를 근거로 쓰면 거절하는지 확인한다.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("hidden_history", [False, True])
 async def test_large_request_with_pattern_schema_rejects_evidence_the_model_did_not_receive(hidden_history):
@@ -128,6 +149,8 @@ async def test_large_request_with_pattern_schema_rejects_evidence_the_model_did_
     request = half_year_request()
     invalid = wide_review()
     provider = AsyncMock()
+
+    # 과거 거래가 요청에는 존재하나 검토에서 숨겨진 경우와 존재하지 않는 참조를 나눠 재현한다.
     if hidden_history:
         data = request.model_dump()
         data["historicalTransactions"] = [{
@@ -150,12 +173,21 @@ async def test_large_request_with_pattern_schema_rejects_evidence_the_model_did_
     assert provider.call.await_count == (2 if hidden_history else 1)
 
 
+# 사용자 지정 기간을 길게 잡아도 모델 요청의 결과 항목 상한 40이 줄어들지 않는지 확인한다.
 @pytest.mark.parametrize("end", ["2026-02-28", "2026-04-30", "2026-07-31"])
 def test_custom_period_length_does_not_limit_number_of_supported_findings(end):
     # 준비
     data = request_data()
-    data.update(periodType="CUSTOM", month=None, periodStart="2026-01-31", periodEndExclusive=end,
-                transactionCount=0, totalExpense="0", transactions=[], previousPeriod=None)
+    data.update(
+        periodType="CUSTOM",
+        month=None,
+        periodStart="2026-01-31",
+        periodEndExclusive=end,
+        transactionCount=0,
+        totalExpense="0",
+        transactions=[],
+        previousPeriod=None
+    )
     data["coverage"].update(analyzedTransactionCount=0, totalTransactionCount=0)
     request = SpendingAnalysisRequest.model_validate(data)
 

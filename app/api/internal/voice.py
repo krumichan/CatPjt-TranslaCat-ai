@@ -64,6 +64,7 @@ def verify_internal_service_api_key(
         )
 
 
+# 내부 인증을 검사하고 요청당 오디오 스트림 하나를 연다. 종료·오류·연결 끊김에서 스트림 핸들과 송신 작업을 반환한다.
 @router.websocket("/streams")
 async def stream_voice_translation(
     websocket: WebSocket,
@@ -76,6 +77,7 @@ async def stream_voice_translation(
         )
         return
 
+    # 인증을 통과한 뒤에만 연결을 수락한다. 정상 첫 프레임과 스트림 접수가 완료되면 송신 작업을 시작한다.
     await websocket.accept()
     context: VoiceChannelStreamContext | None = None
     sender_task: asyncio.Task[None] | None = None
@@ -112,6 +114,7 @@ async def stream_voice_translation(
         else:
             await _send_pre_open_failure(websocket, open_payload, exc)
             await websocket.close(code=4400, reason=exc.code.value)
+    # 연결이 끝나면 먼저 서비스 슬롯을 반환하고, 여전히 남은 송신 대기는 취소한다.
     finally:
         if context is not None:
             await service.release_stream(context)
@@ -120,6 +123,7 @@ async def stream_voice_translation(
             await asyncio.gather(sender_task, return_exceptions=True)
 
 
+# 인증된 번역 재시도를 호출한다. 동일 ID의 요청 충돌과 제공자 지연·실패는 각각의 HTTP 코드로 전달한다.
 @router.post(
     "/translation/retry",
     response_model=VoiceTranslationRetryResponse,
@@ -145,6 +149,7 @@ async def retry_voice_translation(
         ) from exc
 
 
+# STT와 번역 모델 식별자, 스트림 개수 및 수용 상태를 반환한다. 서비스가 준비되지 않으면 같은 응답 본문으로 503을 보낸다.
 @router.get(
     "/readiness",
     response_model=VoiceReadinessResponse,
@@ -169,6 +174,7 @@ async def voice_readiness(
     return payload
 
 
+# 제한 시간 안에 첫 JSON 제어 프레임을 검증해 스트림 열기 요청을 반환한다. 실패 응답용 딕셔너리에는 스키마 검증 전 파싱한 객체를 보관한다.
 async def _receive_stream_open(
     websocket: WebSocket,
     open_payload: dict[str, Any],
@@ -181,6 +187,7 @@ async def _receive_stream_open(
     except TimeoutError as exc:
         raise _StreamOpenTimeout from exc
 
+    # 첫 메시지가 연결 종료이면 스키마 오류로 보고하지 않는다. 실제 제어 프레임만 텍스트 검증으로 넘긴다.
     if first_message.get("type") == "websocket.disconnect":
         disconnect_code = first_message.get("code")
         raise WebSocketDisconnect(
@@ -195,6 +202,7 @@ async def _receive_stream_open(
             retryable=False,
         )
 
+    # 객체의 세션 정보를 먼저 저장해 스키마 검사에서 실패해도 적절한 채널과 세션을 응답에 담을 수 있게 한다.
     try:
         parsed = json.loads(text)
         if isinstance(parsed, dict):
@@ -224,6 +232,7 @@ async def _receive_stream_open(
         ) from exc
 
 
+# 바이너리 오디오와 텍스트 제어를 읽어 해당 경로에 전달한다. 연결·송신·제어 종료 중 먼저 완료한 조건에서 반환한다.
 async def _receive_stream_frames(
     websocket: WebSocket,
     context: VoiceChannelStreamContext,
@@ -245,6 +254,8 @@ async def _receive_stream_frames(
             if not receiver_task.done():
                 receiver_task.cancel()
                 await asyncio.gather(receiver_task, return_exceptions=True)
+
+        # 송신·수신 작업을 정리한 뒤 종료를 확인하고 바이너리 오디오와 텍스트 제어를 분기한다.
         if message.get("type") == "websocket.disconnect":
             return
 
@@ -265,6 +276,7 @@ async def _receive_stream_frames(
             return
 
 
+# 제어 JSON을 파싱해 flush 또는 close를 실행한다. 계속 수신할 때 False, 종료가 끝났을 때 True를 돌려준다.
 async def _handle_stream_control(
     control_text: str,
     context: VoiceChannelStreamContext,
@@ -280,6 +292,8 @@ async def _handle_stream_control(
                 message="동일 Connection에서 STREAM_OPEN은 한 번만 허용됩니다.",
                 retryable=False,
             )
+
+        # flush는 먼저 받은 음성을 처리하고 제어 연결을 유지한다. close는 종료 이벤트를 송신할 시간을 준 뒤 수신 루프를 끝낸다.
         if control_type == "STREAM_FLUSH":
             flush = VoiceStreamFlush.model_validate(control)
             await context.flush(flush.reason)
@@ -330,6 +344,7 @@ async def _wait_for_sender(sender_task: asyncio.Task[None]) -> None:
         await asyncio.gather(sender_task, return_exceptions=True)
 
 
+# 스트림 컨텍스트가 없을 때도 확인 가능한 채널·세션·대상 언어를 담아 클라이언트에 실패 이벤트를 전송한다.
 async def _send_pre_open_failure(
     websocket: WebSocket,
     payload: dict[str, Any],
@@ -347,6 +362,8 @@ async def _send_pre_open_failure(
         if isinstance(target_value, str) and target_value in SUPPORTED_VOICE_LANGUAGES
         else None
     )
+
+    # 첫 요청에서 사용할 수 있는 필드를 추린 다음 공개 실패 이벤트를 만들고 별칭으로 직렬화한다.
     event = VoicePipelineFailedEvent(
         event_id=str(uuid4()),
         session_id=session_id,
@@ -357,6 +374,7 @@ async def _send_pre_open_failure(
     await websocket.send_json(event.model_dump(by_alias=True, mode="json", exclude_none=True))
 
 
+# 설정키와 요청키가 모두 존재하고 상수 시간 비교에서 같으면 내부 호출을 허용한다.
 def _is_authorized(provided_api_key: str | None) -> bool:
     expected_api_key = settings.SERVER_API_KEY
     if not expected_api_key or not provided_api_key:

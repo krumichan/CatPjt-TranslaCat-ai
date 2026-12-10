@@ -126,6 +126,7 @@ def build_receipt_vision_prompt(options: ReceiptAnalysisOptions) -> str:
     )
 
 
+# 부분 이미지에서 원문 상호와 지점의 근거만 다시 읽도록 요청한다. 전체 이미지의 관측은 별도의 참고 값으로 전달한다.
 def build_receipt_identity_recovery_prompt(
     whole_image_identity: dict[str, object] | None = None,
 ) -> str:

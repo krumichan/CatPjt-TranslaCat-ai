@@ -25,6 +25,7 @@ from app.core.config import settings
 from app.features.voice_translation.hosted_stt import OpenAIWhisperVoiceSttProvider
 
 
+# 영수증·음성·hosted STT 클라이언트가 병렬 요청 전에 인증서와 호스트 검증을 적용하며 자동 재시도를 끄는지 확인한다.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["receipt", "speech", "hosted_stt"])
 async def test_owned_clients_load_certificates_before_parallel_connections(
@@ -57,6 +58,7 @@ async def test_owned_clients_load_certificates_before_parallel_connections(
     assert client.is_closed()
 
 
+# 동일 TLS 문맥으로 세 스레드에서 메모리 연결을 병렬 생성하며 인증서·호스트 검사가 유지되는지 확인한다.
 @pytest.mark.asyncio
 async def test_native_context_supports_parallel_wrap_bio() -> None:
     # 준비: 한 클라이언트의 문맥을 실제로 세 스레드가 함께 사용한다.
@@ -64,6 +66,7 @@ async def test_native_context_supports_parallel_wrap_bio() -> None:
     context = client._transport._pool._ssl_context
     barrier = Barrier(3)
 
+    # 세 스레드를 같은 경계에서 진행시켜 TLS 객체 생성이 실제로 겹치게 한다.
     def connect() -> None:
         for _ in range(30):
             barrier.wait(timeout=5)
@@ -83,6 +86,7 @@ async def test_native_context_supports_parallel_wrap_bio() -> None:
         await client.aclose()
 
 
+# 시스템, CA 디렉터리, CA 파일 중 설정상 우선하는 입력을 클라이언트 생성 때 한 번만 로드하는지 확인한다.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["system", "file", "directory"])
 async def test_ca_configuration_is_loaded_once(
@@ -114,6 +118,7 @@ async def test_ca_configuration_is_loaded_once(
             await client.aclose()
 
 
+# 명시한 CA의 파일이 없으면 클라이언트를 만들지 않고 오류를 전달하는지 확인한다.
 def test_invalid_explicit_ca_file_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     # 준비
     monkeypatch.setenv("SSL_CERT_FILE", "/missing/receipt-test-ca.pem")
@@ -123,6 +128,7 @@ def test_invalid_explicit_ca_file_fails_closed(monkeypatch: pytest.MonkeyPatch) 
         create_openai_http_client()
 
 
+# 임시 신뢰 인증서가 적용된 루프백 서버를 열고 포트·인증서 경로·요청 집계를 반환한다. 종료 시 서버와 스레드를 닫는다.
 @pytest.fixture
 def tls_server(tmp_path: Path):
     # 준비: 외부 접속 없이 신뢰/호스트 검증을 시험할 localhost 인증서를 만든다.
@@ -143,6 +149,8 @@ def tls_server(tmp_path: Path):
         serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
         serialization.NoEncryption(),
     ))
+
+    # 인증서 파일을 준비한 뒤 요청 카운터를 만들고 병렬 연결 검증에 사용한다.
     counts = {"active": 0, "peak": 0, "requests": 0}
     lock = Lock()
 
@@ -150,6 +158,7 @@ def tls_server(tmp_path: Path):
         def log_message(self, *args):
             pass
 
+        # 잠금 안에서 동시 요청을 세고 짧게 지연한 뒤 합성 목록을 보낸다.
         def do_GET(self):
             with lock:
                 counts["active"] += 1
@@ -181,6 +190,7 @@ def tls_server(tmp_path: Path):
         thread.join(timeout=5)
 
 
+# 합성 CA로 검증한 병렬 HTTPS는 통과하고 호스트와 신뢰 값이 다른 요청은 서버에 도달하지 않는지 확인한다.
 @pytest.mark.asyncio
 async def test_sdk_parallel_https_keeps_certificate_verification(
     monkeypatch: pytest.MonkeyPatch, tls_server,

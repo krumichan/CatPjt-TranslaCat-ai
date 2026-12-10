@@ -22,6 +22,7 @@ from scripts.qa_campaign_be_api import Client
 from scripts.qa_campaign_be_workflows import listening
 
 
+# 기록된 격리 QA 계정의 첫 실패 상태를 확인한 뒤 이어서 로그인·설정·지정 듣기 사례를 한 번만 수행한다.
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path, required=True)
@@ -45,6 +46,8 @@ def main() -> None:
         or original.get("status") != "AUTH_FIXTURE_UPDATED"
     ):
         raise ValueError("Exact first-attempt login failure evidence is required")
+
+    # 원래 시도의 정확한 단계와 결과를 확인한 뒤 새 실행 증빙을 별도로 두어 첫 실패 자료를 보존한다.
     artifact = output / "resume-after-email-length.json"
     if artifact.exists():
         raise ValueError("QA user4 continuation already started; never replay")
@@ -64,6 +67,7 @@ def main() -> None:
         "emailChange": "exact new QA row only; no original user or schema change",
     }
     bootstrap._write_json(artifact, report)
+    # 보존된 계정과 일치하는 격리 테스트 자료인지 확인하고, 다른 계정이나 이미 생성된 세트가 있으면 중단한다.
     predicate = f"id=4 AND social_type='LOCAL' AND email=CONVERT(0x{old_hex} USING utf8mb4)"
     if query(f"SELECT COUNT(*) FROM user WHERE {predicate};") != "1":
         raise ValueError("Exact new QA row is not present")
@@ -83,6 +87,7 @@ def main() -> None:
     report["status"] = "EXACT_QA_EMAIL_SHORTENED"
     bootstrap._write_json(artifact, report)
 
+    # 합성 계정 보정을 기록한 후에 기존 HTTP 인증 경계를 다시 거친다. 정상 로그인 결과가 있어야 이후 설정으로 진행한다.
     login_status, login = bootstrap._qa_request(
         "/api/v1/auth/login",
         {
@@ -139,6 +144,7 @@ def main() -> None:
         != "0"
     ):
         raise ValueError("New QA user unexpectedly has a DICTATION set")
+    # 로그인과 설정, 새 세트 사전 조건을 모두 확인한 뒤 지정 사례를 한 번만 실행한다.
     result = listening(client, "DICTATION", difficulty="CHALLENGE", case_id="u4dc1")
     report.update(
         {

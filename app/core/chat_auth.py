@@ -17,6 +17,7 @@ class ChatAuthSettings(Protocol):
     SERVER_API_KEY: str
 
 
+# 전용 인증이 켜진 환경의 모드·환경·키를 확인한다. 잘못된 경우 키 값을 포함하지 않는 설정 오류를 일으킨다.
 def validate_chat_auth_configuration(settings: ChatAuthSettings) -> None:
     # 기본 legacy는 기존 BE/LL 자격증명을 교체하지 않는다. 전용 수신은 명시적으로 켠다.
     if settings.CHAT_AUTH_MODE == "legacy":
@@ -36,6 +37,7 @@ def validate_chat_auth_configuration(settings: ChatAuthSettings) -> None:
         raise ValueError("CHAT_SERVER_API_KEY must not be a production placeholder")
 
 
+# 전용 키로 요청할 수 있는 작업이면 True를 반환한다. 명시 거부는 False이며 공통 인증에서 판단할 경우 None이다.
 def authorize_chat_api_key(
     settings: ChatAuthSettings, method: str, path: str, provided: str | None
 ) -> bool | None:
@@ -47,6 +49,7 @@ def authorize_chat_api_key(
     if settings.CHAT_AUTH_MODE == "legacy":
         return None
 
+    # 실행 모드와 구성이 확인된 뒤에만 전용 키를 비교한다. 일치하더라도 전용 인증으로 접근할 수 있는 작업 범위를 확인한다.
     key = settings.CHAT_SERVER_API_KEY.get_secret_value()
     if provided and secrets.compare_digest(provided.encode(), key.encode()):
         return (method, path) in CHAT_OPERATIONS
@@ -54,6 +57,7 @@ def authorize_chat_api_key(
     return None
 
 
+# 실제 배포에 사용하면 안 되는 예시와 템플릿 표기를 판별한다.
 def _is_placeholder(key: str) -> bool:
     compact = key.lower().replace("-", "").replace("_", "")
     return (

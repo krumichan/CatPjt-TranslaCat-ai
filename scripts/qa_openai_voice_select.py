@@ -25,6 +25,7 @@ SAMPLES = (
 )
 
 
+# 고정 음성·문장 조합의 지정 범위를 예산 안에서 합성하고 비공개 WAV와 실행 상태를 남긴다. 기존 실행 폴더는 재사용하지 않는다.
 async def select(
     campaign: Path, *, label: str = "baseline", sample_limit: int = 6, skip_samples: int = 0
 ) -> dict[str, Any]:
@@ -38,6 +39,8 @@ async def select(
     if output.exists():
         raise ValueError("Voice selection already started; never repeat same revision")
     output.mkdir(parents=True)
+
+    # 범위·이름과 출력 경로를 검증한 뒤 원장으로 공급자를 감싸고 작업 상태를 먼저 기록한다.
     provider = BudgetedOpenAISpeechProvider(
         create_speech_synthesis_provider(), ledger, phase="VOICE_SELECTION"
     )
@@ -55,6 +58,7 @@ async def select(
     try:
         selected = 0
         seen = 0
+        # 보존된 표본 순서로 순회해 건너뛸 앞부분과 선택 범위를 결정한다. 범위를 벗어난 입력은 공급자로 보내지 않는다.
         for voice in ("marin", "cedar"):
             for index, sample in enumerate(SAMPLES, 1):
                 seen += 1
@@ -70,6 +74,8 @@ async def select(
                     "characters": len(sample),
                     "status": "STARTED",
                 }
+
+                # 각 합성 시작을 먼저 기록해 중간 실패나 취소에도 어느 표본에서 멈췄는지 확인할 수 있게 한다.
                 report["samples"].append(entry)
                 atomic_json(output / "results.json", report)
                 try:
@@ -95,6 +101,7 @@ async def select(
                         httpStatus=getattr(exc, "status_code", None),
                     )
                     raise
+                # 다음 표본으로 넘어가기 전에 현재 표본의 성공 또는 실패를 디스크에 남긴다.
                 finally:
                     atomic_json(output / "results.json", report)
         report["status"] = "COMPLETED"
@@ -112,6 +119,7 @@ async def select(
     return report
 
 
+# 사용자가 선택한 캠페인과 표본 범위를 검증 실행에 넘기고 상태와 완료 수만 출력한다.
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--campaign", type=Path, required=True)

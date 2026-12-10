@@ -8,6 +8,7 @@ from scripts.novel_quality_verification import QualityLedger, preserve_response,
 from scripts.qa_campaign_budget import CampaignBudgetExceeded, Reservation
 
 
+# 원장을 다시 열어도 탐색 비용이 유지되고, 탐색 추가 거절 이후 보호한 최종 검증 예산은 예약되는지 확인한다.
 def test_final_reserve_survives_restart_and_exploration_denial(tmp_path):
     # 준비
     path = tmp_path / "ledger.json"
@@ -25,11 +26,13 @@ def test_final_reserve_survives_restart_and_exploration_denial(tmp_path):
     assert len(resumed.snapshot()["calls"]) == 2
 
 
+# 여러 스레드의 독립 원장이 같은 탐색 상한을 경쟁해 허용 건수와 파일 합계가 일치하는지 확인한다.
 def test_cross_instance_atomic_phase_admission(tmp_path):
     # 준비
     path = tmp_path / "ledger.json"
     QualityLedger(path)
 
+    # 새 원장 인스턴스로 예약 하나를 시도하고 예산 거절은 None으로 반환해 성공과 구별한다.
     def reserve():
         try:
             return QualityLedger(path).reserve(
@@ -47,6 +50,7 @@ def test_cross_instance_atomic_phase_admission(tmp_path):
     assert QualityLedger(path).snapshot()["totalsIncludingReserved"]["usd"] == 30
 
 
+# 시간 초과로 사용량을 받지 못한 이전 예약을 복구하고 비용표에 없는 모델의 예약 계산은 거절하는지 확인한다.
 def test_unknown_usage_remains_reserved_and_unpriced_models_fail(tmp_path):
     # 준비
     ledger = QualityLedger(tmp_path / "ledger.json")
@@ -62,6 +66,7 @@ def test_unknown_usage_remains_reserved_and_unpriced_models_fail(tmp_path):
         text_reservation("unknown", 100, 100)
 
 
+# 단독 평가 모델에는 별도 비용을 계산하되 같은 모델을 일반 번역 예약에 사용할 수 없는지 검사한다.
 def test_stronger_evaluator_price_is_not_a_translation_model_allowlist():
     # 실행 / 검증: 표준 요금에 캐시 쓰기·안전 여유를 더하며 평가 호출만 별도 허용한다.
     with pytest.raises(CampaignBudgetExceeded, match="UNPRICED_MODEL"):
@@ -70,6 +75,7 @@ def test_stronger_evaluator_price_is_not_a_translation_model_allowlist():
     assert amount.usd == pytest.approx((1000 * 10 * 1.25 + 1000 * 50) * 1.25 / 1_000_000)
 
 
+# 프로필 실행이 시간 초과되면 원래 예외를 전달하고 부모·자식 추적 ID와 미확정 예약을 한 건으로 저장하는지 확인한다.
 @pytest.mark.asyncio
 async def test_profile_wrapper_failure_is_one_persisted_attempt(tmp_path):
     from app.schemas.model_profile_execution import ModelProfileExecutionRequest
@@ -106,6 +112,7 @@ async def test_profile_wrapper_failure_is_one_persisted_attempt(tmp_path):
     assert call["accounted"] is None
 
 
+# 공용 슬롯이 모두 점유됐을 때 음성은 대기하지 않고 429를 반환하며 원장이나 제공자 호출은 늘리지 않는지 확인한다.
 @pytest.mark.asyncio
 async def test_speech_full_global_slots_reject_without_queue_or_paid_admission(
     tmp_path, monkeypatch
@@ -141,6 +148,7 @@ async def test_speech_full_global_slots_reject_without_queue_or_paid_admission(
     assert ledger.snapshot()["totalsIncludingReserved"]["starts"] == 0
 
 
+# 유효하지 않은 모델 출력도 QA 증빙에 보존되며 공급자 입력 지시와 인증 헤더는 제외되는지 확인한다.
 def test_raw_qa_response_preservation_excludes_instructions_and_auth(tmp_path):
     import json
     from unittest.mock import Mock
@@ -162,6 +170,7 @@ def test_raw_qa_response_preservation_excludes_instructions_and_auth(tmp_path):
     assert "instructions" not in saved and "headers" not in saved
 
 
+# 디코더가 구조 오류를 던지기 전에 수신 결과와 원장 연결을 기록하고 요청의 추적 상태를 정리하는지 확인한다.
 def test_profile_recorder_preserves_raw_before_decoder_failure(tmp_path):
     from unittest.mock import Mock
 
@@ -193,6 +202,7 @@ def test_profile_recorder_preserves_raw_before_decoder_failure(tmp_path):
     assert ACTIVE_PROFILE_ATTEMPT.get() is None
 
 
+# 기존 디코더 반환 객체는 그대로이고 응답 ID·사용량만 추가 관측하며 모르는 지연 수치는 null로 남는지 확인한다.
 def test_legacy_recorder_adds_evidence_without_changing_decoder_result(tmp_path):
     from types import SimpleNamespace
     from unittest.mock import Mock
@@ -206,9 +216,12 @@ def test_legacy_recorder_adds_evidence_without_changing_decoder_result(tmp_path)
     )
     response = SimpleNamespace(
         id="response-id", _request_id="request-id", model="gpt-5.6-luna",
-        usage=SimpleNamespace(input_tokens=100, output_tokens=20,
+        usage=SimpleNamespace(
+            input_tokens=100,
+            output_tokens=20,
             input_tokens_details=SimpleNamespace(cached_tokens=30),
-            output_tokens_details=SimpleNamespace(reasoning_tokens=2)),
+            output_tokens_details=SimpleNamespace(reasoning_tokens=2)
+        ),
         model_dump=lambda **kwargs: {"id": "response-id", "output": [{"text": "actual"}]},
     )
     expected = {"s0": "실제 반환"}

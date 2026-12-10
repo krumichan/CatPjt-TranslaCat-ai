@@ -18,6 +18,7 @@ from app.features.voice_translation.prompts import VOICE_TRANSLATION_PREVIEW_SYS
 from app.features.voice_translation.translation import VoiceTranslationService
 
 
+# 정상 완료한 합성 임시 번역에 공급자 상태·사용량을 넣고 시험에서 지정한 항목만 교체한다.
 def _provider_result(**overrides: object) -> StructuredGenerationResult:
     values = {
         "data": {"translatedText": "회의는 9시에 시작하지 않습니다."},
@@ -30,6 +31,7 @@ def _provider_result(**overrides: object) -> StructuredGenerationResult:
     return StructuredGenerationResult(**(values | overrides))
 
 
+# 임시 번역 입력을 JSON 데이터로 전달하고 번역문 전용 스키마와 관측된 제공자 사용량·모델을 보존하는지 확인한다.
 @pytest.mark.asyncio
 async def test_preview_uses_only_translation_schema_and_preserves_metadata() -> None:
     # 준비: 원문 안의 명령과 JSON 구분 문자도 텍스트 데이터로만 전달한다.
@@ -50,6 +52,8 @@ async def test_preview_uses_only_translation_schema_and_preserves_metadata() -> 
     assert json.loads(request["data"].split("\n", 1)[1]) == {
         "sourceText": source, "sourceLanguage": "ja", "targetLanguage": "ko"
     }
+
+    # 입력 언어와 원문을 대조한 뒤 스키마에 읽기 토큰을 요구하지 않는지 검사한다.
     assert set(request["schema"]["properties"]) == {"translatedText"}
     assert request["schema"]["required"] == ["translatedText"]
     assert request["schema"]["additionalProperties"] is False
@@ -60,6 +64,7 @@ async def test_preview_uses_only_translation_schema_and_preserves_metadata() -> 
     assert adapter.ready is True
 
 
+# 유효한 JSON이어도 공급자 완료 상태나 중단 사유가 유효하지 않으면 임시 번역을 반환하지 않는지 확인한다.
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("status", "reason"),
@@ -83,6 +88,7 @@ async def test_preview_rejects_unfinished_metadata_even_with_valid_json(
     call.assert_awaited_once()
 
 
+# 번역문이 비어 있거나 문자열 형식·길이·필드 계약을 벗어나면 한 번의 호출 뒤 실패로 종료되는지 확인한다.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("data", [
     {}, {"translatedText": ""}, {"translatedText": "   "}, {"translatedText": 9},
@@ -102,6 +108,7 @@ async def test_preview_rejects_empty_coerced_oversized_and_extra_fields(data: ob
     call.assert_awaited_once()
 
 
+# 원문 확정 등으로 임시 번역 호출이 취소되면 취소를 전달하고 새로운 번역을 시작하지 않는지 확인한다.
 @pytest.mark.asyncio
 async def test_preview_cancellation_propagates_without_a_retry() -> None:
     # 준비
@@ -116,6 +123,7 @@ async def test_preview_cancellation_propagates_without_a_retry() -> None:
     call.assert_awaited_once()
 
 
+# 임시 번역 결과가 HTML 태그를 포함하면 실제 서비스의 일반 텍스트 검사에서 거절되는지 확인한다.
 @pytest.mark.asyncio
 async def test_preview_service_keeps_plain_text_validation() -> None:
     # 준비: 가벼운 응답 경로도 기존 텍스트 검사를 건너뛰지 않는다.
@@ -131,6 +139,7 @@ async def test_preview_service_keeps_plain_text_validation() -> None:
     call.assert_awaited_once()
 
 
+# 실제 SDK 어댑터에 모의 전송을 붙여 임시 번역 전용 모델·토큰·프롬프트와 재시도 금지 설정을 확인한다.
 @pytest.mark.asyncio
 async def test_real_openai_adapter_uses_preview_budget_and_disables_sdk_retries(
     monkeypatch,
@@ -166,6 +175,7 @@ async def test_real_openai_adapter_uses_preview_budget_and_disables_sdk_retries(
     assert result.translated_text == "기한은 금요일"
 
 
+# 임시와 최종 작업의 토큰 한도가 각각 유지되고 전용 프롬프트가 임시 작업에 등록됐는지 확인한다.
 def test_preview_policy_is_scoped_and_does_not_change_final_translation() -> None:
     # 준비 / 실행
     preview = get_task_model_policy("VOICE_TRANSLATION_PREVIEW")

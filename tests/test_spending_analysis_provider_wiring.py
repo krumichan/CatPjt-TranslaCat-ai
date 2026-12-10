@@ -12,17 +12,27 @@ from tests.test_spending_analysis import request_data
 from tests.test_spending_coaching import coaching
 
 
+# 소비 분석의 생성·검토 요청이 실제 어댑터에서 각 작업의 프롬프트·모델·스키마를 선택한 뒤 SDK 전송에 도달하는지 확인한다.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("half_year", [False, True])
 async def test_real_provider_adapter_resolves_generation_and_review_before_sdk_requests(half_year):
     # 준비: 업무 서비스와 실제 OpenAI adapter를 연결하고 SDK 전송 경계만 대체한다.
     data = request_data()
     if half_year:
-        data.update(periodType="HALF_YEARLY", month=None, half=2, locale="ja",
-                    periodStart="2026-07-01", periodEndExclusive="2027-01-01", previousPeriod=None)
+        data.update(
+            periodType="HALF_YEARLY",
+            month=None,
+            half=2,
+            locale="ja",
+            periodStart="2026-07-01",
+            periodEndExclusive="2027-01-01",
+            previousPeriod=None
+        )
     draft = coaching()
     sdk_response = SimpleNamespace(
-        status="completed", output=[], output_text=json.dumps(draft, ensure_ascii=False),
+        status="completed",
+        output=[],
+        output_text=json.dumps(draft, ensure_ascii=False),
         usage=SimpleNamespace(input_tokens=10, output_tokens=10),
         model="gpt-6.1-sol", incomplete_details=None,
     )
@@ -43,6 +53,8 @@ async def test_real_provider_adapter_resolves_generation_and_review_before_sdk_r
     assert first["instructions"] == SPENDING_ANALYSIS_PROMPT
     assert second["instructions"] == SPENDING_REVIEW_PROMPT
     assert json.loads(first["input"])["periodType"] == data["periodType"]
+
+    # 단계별 프롬프트와 입력 기간을 확인한 뒤 두 요청에 공통인 저장 금지와 스키마 계약을 대조한다.
     for call in (first, second):
         assert call["model"] == "gpt-6.1-sol"
         assert call["store"] is False

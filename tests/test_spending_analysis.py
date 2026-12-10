@@ -11,6 +11,7 @@ from app.features.spending_analysis.service import TASK_NAME, SpendingAnalysisSe
 from app.schemas.spending_analysis import SpendingAnalysisRequest
 
 
+# 두 거래의 금액·건수·표본 범위가 맞는 월간 요청을 새로 생성한다. 각 테스트에서 반환값을 따로 바꿀 수 있다.
 def request_data():
     return {
         "periodType": "MONTHLY", "year": 2026, "month": 10, "locale": "ko",
@@ -27,6 +28,7 @@ def request_data():
     }
 
 
+# 요청의 두 거래를 참조하는 반복 구매 모델 응답을 새로 생성한다. 제공자 호출 없이 응답 형태를 테스트한다.
 def response_data():
     return {
         "summary": "짧은 간격으로 같은 품목이 기록되어 구매 목적을 확인할 만한 거래가 있습니다.",
@@ -41,6 +43,7 @@ def response_data():
     }
 
 
+# 큰 소수 금액과 사용자 코멘트를 구조화된 분석에 한 번 보내며 정밀도와 참조 식별자를 보존하는지 확인한다.
 @pytest.mark.asyncio
 async def test_one_structured_call_preserves_exact_money_and_comment():
     # 준비
@@ -65,6 +68,7 @@ async def test_one_structured_call_preserves_exact_money_and_comment():
     assert result.findings[0].evidenceTransactionRefs == ["tx-1", "tx-2"]
 
 
+# 기간 범위, 집계 일치, 언어, 코멘트 길이 중 하나가 잘못된 요청이 모델 검증을 통과하지 않는지 확인한다.
 @pytest.mark.parametrize("change", [
     {"month": None}, {"month": 13}, {"locale": "unsupported"},
     {"periodEndExclusive": "2026-12-01"}, {"totalExpense": "11999"},
@@ -79,13 +83,22 @@ def test_inconsistent_or_unbounded_input_fails_before_ai(change):
         SpendingAnalysisRequest.model_validate(data)
 
 
+# 윤년의 2월 29일을 허용하되 전체 집계 중 일부만 포함하면 표본 설명을 요구하는지 확인한다.
 def test_yearly_leap_period_and_explicit_sample_coverage():
     # 준비
     data = request_data()
-    data.update(periodType="YEARLY", year=2024, month=None, periodStart="2024-01-01", periodEndExclusive="2025-01-01", totalExpense="20000", transactionCount=5, previousPeriod=None)
+    data.update(
+        periodType="YEARLY", year=2024, month=None,
+        periodStart="2024-01-01", periodEndExclusive="2025-01-01",
+        totalExpense="20000", transactionCount=5, previousPeriod=None
+    )
     data["transactions"][0]["date"] = "2024-02-29"
     data["transactions"][1]["date"] = "2024-12-31"
-    data["coverage"].update(totalTransactionCount=5, isPartial=True, reason="연간 거래 중 월별 표본만 포함했습니다.")
+    data["coverage"].update(
+        totalTransactionCount=5,
+        isPartial=True,
+        reason="연간 거래 중 월별 표본만 포함했습니다."
+    )
 
     # 실행
     result = SpendingAnalysisRequest.model_validate(data)
@@ -93,11 +106,14 @@ def test_yearly_leap_period_and_explicit_sample_coverage():
     # 검증
     assert result.coverage.isPartial
     assert result.transactions[0].date.isoformat() == "2024-02-29"
+
+    # 정상 표본을 먼저 확인해 설명만 지웠을 때 실패하는 이유를 격리한다.
     data["coverage"]["reason"] = None
     with pytest.raises(ValidationError):
         SpendingAnalysisRequest.model_validate(data)
 
 
+# 두 글자짜리 원래 거래명이 거래와 연결된 검토 사유의 근거로 허용되는지 확인한다.
 @pytest.mark.asyncio
 async def test_two_character_original_purchase_names_are_valid_anchors():
     # 준비: 한일 거래명은 두 글자도 자연스러운 상품·서비스 이름이다.
@@ -120,7 +136,10 @@ async def test_two_character_original_purchase_names_are_valid_anchors():
     assert result.findings[0].title == "택시 이용 목적 확인"
 
 
-@pytest.mark.parametrize("kind", ["unknown_ref", "duplicate_ref", "duplicate_finding", "generic", "invented_field"])
+# 참조 오류, 중복, 일반 조언, 미정의 필드 각각의 응답을 502로 처리하고 제공자를 다시 부르지 않는지 검사한다.
+@pytest.mark.parametrize(
+    "kind", ["unknown_ref", "duplicate_ref", "duplicate_finding", "generic", "invented_field"]
+)
 @pytest.mark.asyncio
 async def test_invalid_model_evidence_is_rejected_without_paid_repair(kind):
     # 준비
@@ -148,6 +167,7 @@ async def test_invalid_model_evidence_is_rejected_without_paid_repair(kind):
     provider.call.assert_awaited_once()
 
 
+# 거래가 비었을 때는 제공자를 생략하고, 거래가 있어도 충분한 근거가 없다는 응답은 허용하는지 비교한다.
 @pytest.mark.asyncio
 async def test_empty_period_uses_no_provider_and_no_supported_concern_is_valid():
     # 준비
@@ -162,10 +182,13 @@ async def test_empty_period_uses_no_provider_and_no_supported_concern_is_valid()
     # 검증
     assert result.findings == []
     provider.call.assert_not_awaited()
+
+    # 거래가 있는 두 번째 요청에서도 후보 0건은 정상으로 받아들인다. 빈 기간의 우회 동작과 구별한다.
     provider.call.return_value = {"summary": "현재 제공된 거래만으로 불필요한 지출을 확정할 근거는 없습니다.", "findings": []}
     assert (await SpendingAnalysisService(provider).analyze(SpendingAnalysisRequest.model_validate(request_data()))).findings == []
 
 
+# 제공자 예외와 기한 만료를 별도 오류 코드로 전달하고 원문을 노출하거나 재호출하지 않는지 확인한다.
 @pytest.mark.asyncio
 async def test_timeout_and_provider_failure_do_not_retry_or_expose_content():
     # 준비
@@ -194,12 +217,14 @@ async def test_timeout_and_provider_failure_do_not_retry_or_expose_content():
     provider.call.assert_awaited_once()
 
 
+# 동시 한도를 채운 상태에서 대기 중에 기한이 지나면 후속 요청이 제공자에 진입하지 않는지 확인한다.
 @pytest.mark.asyncio
 async def test_deadline_bounds_queue_wait_before_another_provider_call():
     # 준비
     entered = asyncio.Event()
     release = asyncio.Event()
 
+    # 첫 호출이 한도를 획득한 것을 알리고, 검사 이후에만 결과를 반환하도록 신호를 기다린다.
     async def blocking_call(**_):
         entered.set()
         await release.wait()
@@ -224,6 +249,7 @@ async def test_deadline_bounds_queue_wait_before_another_provider_call():
     assert (await first).findings
 
 
+# 사용자 설명으로 해소된 선물과 검토 근거가 없는 필수비를 카드와 요약에서 제외하는지 확인한다.
 @pytest.mark.asyncio
 async def test_explained_gift_and_unsupported_essential_costs_are_not_review_cards():
     # 준비: 모델이 확인 메모를 채우더라도 설명된 구매·근거 없는 필수 지출을 제외한다.
@@ -235,6 +261,8 @@ async def test_explained_gift_and_unsupported_essential_costs_are_not_review_car
     ])
     data.update(transactionCount=4, totalExpense="112500")
     data["coverage"].update(analyzedTransactionCount=4, totalTransactionCount=4)
+
+    # 설명된 카드와 근거가 없는 의료·주거 카드를 모의 응답에 함께 넣어 서비스의 최종 필터를 검증한다.
     output = response_data()
     output["findings"][0]["reviewDisposition"] = "EXPLAINED_BY_COMMENT"
     for ref, title in (("tx-3", "처방약 및 정기 진료"), ("tx-4", "월세")):
@@ -256,6 +284,7 @@ async def test_explained_gift_and_unsupported_essential_costs_are_not_review_car
     provider.call.assert_awaited_once()
 
 
+# 고정비로 저장된 선택적 구독도 근거 있으면 검토할 수 있으며 내부 분류가 공개 응답에 포함되지 않는지 확인한다.
 @pytest.mark.asyncio
 async def test_recurring_discretionary_subscriptions_can_still_be_reviewed():
     # 준비: FIXED_COST 자체를 필수 지출과 동일시하지 않는다.
@@ -273,6 +302,7 @@ async def test_recurring_discretionary_subscriptions_can_still_be_reviewed():
     assert "reviewDisposition" not in result.model_dump()["findings"][0]
 
 
+# 구매 메모의 병원 언급과 여행용 렌터카가 각각 의료비·주거비로 처리돼 후보에서 빠지지 않는지 확인한다.
 @pytest.mark.parametrize("title,category,memo", [
     ("이어폰", "쇼핑", "병원에서 근무할 때 쓰려고 구매"),
     ("Car rent", "Travel", "Rental car for a holiday trip"),
@@ -293,6 +323,7 @@ async def test_incidental_medical_location_and_car_rental_are_not_protected_cost
     assert len(result.findings) == 1
 
 
+# 모델이 공개 사유에 내부 필드명 또는 계산 상태를 넣을 때 결과 전달과 두 번째 호출을 막는지 확인한다.
 @pytest.mark.parametrize("token", ["storeName", "coverage.isPartial=true"])
 @pytest.mark.asyncio
 async def test_internal_metadata_cannot_leak_into_visible_analysis(token):
@@ -309,6 +340,7 @@ async def test_internal_metadata_cannot_leak_into_visible_analysis(token):
     provider.call.assert_awaited_once()
 
 
+# 유효한 근거 인용은 사용자에게 거래 날짜로 보여 주고 미등록 참조는 502로 거절하는지 확인한다.
 @pytest.mark.asyncio
 async def test_valid_inline_evidence_is_shown_as_actual_dates_and_unknown_evidence_is_rejected():
     # 준비: 공개 화면에는 내부 인용 번호 대신 이미 연결된 거래 날짜를 표시한다.
@@ -334,6 +366,7 @@ async def test_valid_inline_evidence_is_shown_as_actual_dates_and_unknown_eviden
     assert error.value.status_code == 502
 
 
+# 같은 결제일·거래명·금액을 가진 의료 결제는 중복 검토할 수 있고 날짜가 달라지면 같은 주장을 거절하는지 확인한다.
 @pytest.mark.asyncio
 async def test_a_duplicate_charge_claim_requires_same_date_title_and_amount():
     # 준비
@@ -350,11 +383,14 @@ async def test_a_duplicate_charge_claim_requires_same_date_title_and_amount():
 
     # 실행 / 검증
     assert len((await SpendingAnalysisService(provider).analyze(SpendingAnalysisRequest.model_validate(data))).findings) == 1
+
+    # 같은 조건의 정상 응답을 먼저 확인하고 날짜 하나만 바꾸어 중복 판정을 분리한다.
     data["transactions"][1]["date"] = "2026-10-04"
     with pytest.raises(HTTPException):
         await SpendingAnalysisService(provider).analyze(SpendingAnalysisRequest.model_validate(data))
 
 
+# 목적이 기록되지 않은 단일 구매에는 무관한 코멘트가 있어도 환불·예산 검토 카드가 생기지 않는지 확인한다.
 @pytest.mark.parametrize("comment", [None, "의료비는 꼭 필요한 지출입니다."])
 @pytest.mark.asyncio
 async def test_a_missing_item_purpose_is_not_a_single_purchase_review_reason(comment):
@@ -378,6 +414,7 @@ async def test_a_missing_item_purpose_is_not_a_single_purchase_review_reason(com
     assert "환불" not in result.summary
 
 
+# 지원 언어마다 후보가 없는 응답을 유지하면서 내부 분류값을 공개 요약에서 제거하는지 확인한다.
 @pytest.mark.parametrize("locale", ["ko", "ja", "en"])
 @pytest.mark.asyncio
 async def test_private_resolution_labels_never_appear_in_the_public_summary(locale):
@@ -396,6 +433,7 @@ async def test_private_resolution_labels_never_appear_in_the_public_summary(loca
     assert "0" in result.summary
 
 
+# 코멘트가 없는 요청에 모델이 설명으로 해결됐다고 표시하면 카드와 요약 어느 위치에서든 거절하는지 확인한다.
 @pytest.mark.parametrize("placement", ["candidate", "summary"])
 @pytest.mark.asyncio
 async def test_a_missing_user_comment_cannot_be_claimed_as_resolving_a_concern(placement):
@@ -414,6 +452,7 @@ async def test_a_missing_user_comment_cannot_be_claimed_as_resolving_a_concern(p
     assert error.value.status_code == 502
 
 
+# 거래의 실제 상호 REVIEW가 유효한 근거에 포함되면 사용자에게 표시되는지 확인한다.
 @pytest.mark.asyncio
 async def test_an_actual_merchant_named_review_is_not_rejected_as_an_internal_label():
     # 준비: 일반 영단어인 실제 상호를 내부 분류용 식별자와 혼동하지 않는다.

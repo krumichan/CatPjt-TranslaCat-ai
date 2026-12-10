@@ -28,6 +28,7 @@ TABLES = {
 
 
 class Scratch:
+    # 계획과 실행 중인 테스트 컨테이너 정보가 기대값에 맞을 때만 후속 읽기에 필요한 연결 정보를 준비한다.
     def __init__(self, plan: dict):
         # 이전 초기화 증거와 같은 loopback 컨테이너·catalog만 읽는다.
         self.container = plan["container"]
@@ -36,6 +37,8 @@ class Scratch:
         assert self.container == "9d6e91ffcea2" and plan["host"] == "127.0.0.1:33316"
         assert self.core == "translacat_be_it_live_7cb72f72"
         assert self.learning == "translacat_ll_it_live_7cb72f72"
+
+        # 계획의 식별자와 catalog를 먼저 확인한 뒤 실제 컨테이너의 포트 정보와 연결 정보를 읽는다.
         inspected = json.loads(
             subprocess.check_output(["docker", "inspect", self.container], text=True)
         )[0]
@@ -48,6 +51,7 @@ class Scratch:
             if row.startswith("MYSQL_ROOT_PASSWORD=")
         )
 
+    # 격리 catalog에 준비된 SELECT를 실행해 원본 출력 행을 반환한다. 허용한 조회 형식이나 실행 상태를 벗어나면 실패한다.
     def select(self, query: str) -> list[str]:
         assert query.lstrip().upper().startswith("SELECT ")
         result = subprocess.run(
@@ -73,6 +77,7 @@ class Scratch:
         return result.stdout.splitlines()
 
 
+# BE 외부 응답의 body 포장과 LL 내부 응답의 코드 필드를 구분하여 동일한 오류 검증에 사용할 값을 반환한다.
 def body_code(response: httpx.Response, external: bool) -> str | None:
     value = response.json()
     if external:
@@ -80,6 +85,7 @@ def body_code(response: httpx.Response, external: bool) -> str | None:
     return value.get("errorCode", value.get("code"))
 
 
+# 격리 DB와 로컬 서버로 초기화 전 ID와 폐기 경로가 다시 유효해지지 않는지 비교하고 결과를 기록한다. 명시하면 브라우저 조회도 실행한다.
 def main(browser: bool) -> None:
     started = time.monotonic()
     plan = json.loads(PLAN.read_text(encoding="utf-8-sig"))
@@ -90,6 +96,8 @@ def main(browser: bool) -> None:
         assert table in TABLES
         references.append((table, int(identifier), int(owner)))
     assert len(references) == 10
+
+    # 폐기 ID를 읽은 뒤 그 소유자가 모두 합성 계정인지 확인해야 이후 HTTP 검증으로 넘어갈 수 있다.
     owners = sorted({owner for _, _, owner in references})
     account_rows = db.select(
         f"SELECT id,email FROM {db.core}.user WHERE id IN ({','.join(map(str, owners))}) "
@@ -134,6 +142,7 @@ def main(browser: bool) -> None:
         assert configured.status_code == 200, "신규 합성 계정의 현재 설정 경로 실패"
         counts["http"] += 1
 
+        # 한 경로를 대상 사용자로 호출한 뒤 요청 수, HTTP 상태 및 선택한 업무 오류 코드를 함께 검사한다.
         def check(
             method: str,
             path: str,
@@ -157,16 +166,21 @@ def main(browser: bool) -> None:
                 if external
                 else token(user)
             )
+
+            # 호출 경계별 인증을 준비한 뒤 지정된 테스트 경로로 한 번만 요청한다.
             response = client.request(
                 method, prefix + path, headers={"Authorization": "Bearer " + bearer}, json=payload
             )
             counts["http"] += 1
+
+            # 상태를 먼저 검사해 잘못된 응답을 코드 포장 검사와 구분한다.
             assert response.status_code == status, (
                 f"{method} {path.split('?')[0]}: HTTP {response.status_code}, expected {status}"
             )
             if code:
                 assert body_code(response, external) == code, f"{method}: 오류 코드 계약 불일치"
 
+        # 폐기 요청 실행 전후를 비교할 수 있게 해당 합성 계정의 테이블별 행 수와 ID 합계를 읽는다.
         def business_state() -> dict[str, list[str]]:
             identifiers = ",".join(map(str, owners + [fresh_user]))
             return {
@@ -294,6 +308,8 @@ def main(browser: bool) -> None:
             assert db.select(
                 f"SELECT COUNT(*) FROM {db.learning}.{table} WHERE id={identifier}"
             ) == ["0"]
+
+        # 폐기 ID가 여전히 없음을 대조한 뒤 이후 발급 값이 기존 다음 ID보다 낮아지지 않는지 확인한다.
         for old in plan["autoIncrement"]:
             if old["catalog"] != db.learning or old["nextId"] <= 0:
                 continue
@@ -404,6 +420,8 @@ def main(browser: bool) -> None:
                 "기존 세트 브라우저 조회에서 모델 호출이 추가됐습니다."
             )
             counts["browserModelCalls"] = after_stats["modelCalls"] - before_stats["modelCalls"]
+
+        # HTTP와 선택한 브라우저 검사를 모두 마친 뒤 집계와 자격 증명의 길이만 결과에 기록한다.
         report = counts | {
             "elapsedSeconds": round(time.monotonic() - started, 2),
             "browser": "PASS" if browser else "NOT_RUN",

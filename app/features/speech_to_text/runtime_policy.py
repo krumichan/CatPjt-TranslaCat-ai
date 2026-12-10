@@ -4,6 +4,7 @@ from app.core.config import Settings
 from app.features.speech_to_text.runtime import FasterWhisperRuntime
 
 
+# Speaking 모델 설정이 공유 모델과 같으면 기존 런타임을 재사용하고, 다르면 같은 작업 한도의 별도 모델을 구성한다.
 def speaking_runtime(shared: FasterWhisperRuntime, configuration: Settings) -> FasterWhisperRuntime:
     requested = (
         configuration.AI_SPEAKING_STT_MODEL_NAME,

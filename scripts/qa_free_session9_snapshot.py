@@ -15,6 +15,7 @@ from scripts.qa_campaign_budget import atomic_json
 from scripts.qa_campaign_integration import _owned_manifest, _qa_mysql_query
 
 
+# 소유한 QA DB에서 지정 FREE 세션의 저장 요청과 평가 지표를 비공개 파일 두 개로 보존하고 요약만 반환한다.
 def snapshot(campaign: Path, output: Path, evidence_output: Path) -> dict[str, object]:
     environment = campaign / "integration-environment"
     manifest = _owned_manifest(environment)
@@ -31,6 +32,8 @@ def snapshot(campaign: Path, output: Path, evidence_output: Path) -> dict[str, o
     )
     if owner != "1":
         raise ValueError("Session 9 ownership/mode mismatch")
+
+    # 세션의 소유자와 모드를 확인한 뒤 성공한 전체 세션 평가 한 건의 요청을 읽는다.
     rows = _qa_mysql_query(
         manifest,
         private,
@@ -57,6 +60,8 @@ def snapshot(campaign: Path, output: Path, evidence_output: Path) -> dict[str, o
     }
     if output.exists() or evidence_output.exists():
         raise ValueError("Refusing to overwrite private fixed evidence")
+
+    # 저장 요청이 같은 세션인지 대조하고 출력 파일이 없는지 확인한 뒤 평가 지표의 원본 행을 조회한다.
     evidence_rows = _qa_mysql_query(
         manifest,
         private,
@@ -67,6 +72,7 @@ def snapshot(campaign: Path, output: Path, evidence_output: Path) -> dict[str, o
         "WHERE e.session_id=9 ORDER BY m.metric_type;",
     ).splitlines()
 
+    # DB의 NULL 표기는 None으로 두고 HEX 필드는 UTF-8로 해석한다.
     def decode(value: str) -> str | None:
         return None if value == "NULL" else bytes.fromhex(value).decode("utf-8")
 
@@ -86,6 +92,8 @@ def snapshot(campaign: Path, output: Path, evidence_output: Path) -> dict[str, o
         )
     if len(metrics) != 8:
         raise ValueError("Expected the complete eight-metric stored response")
+
+    # 기대하는 여덟 지표가 모두 있는지 확인한 뒤 요청과 평가 근거를 각각 기록한다.
     atomic_json(output, report)
     atomic_json(
         evidence_output,
@@ -109,6 +117,7 @@ def snapshot(campaign: Path, output: Path, evidence_output: Path) -> dict[str, o
     }
 
 
+# QA 캠페인과 두 비공개 경로를 읽어 근거를 저장하고 stdout에는 식별·지문·건수·경로만 출력한다.
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--campaign", type=Path, required=True)

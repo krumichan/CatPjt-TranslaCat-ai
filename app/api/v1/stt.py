@@ -16,6 +16,7 @@ router = APIRouter(
 )
 
 
+# 업로드 파일을 전사해 텍스트를 반환한다. 빈 파일·용량 초과·런타임 수용 불가를 각각의 HTTP 코드로 매핑한다.
 @router.post("/transcribe")
 async def transcribe(
     file: Annotated[UploadFile, File()],

@@ -35,6 +35,7 @@ USER_CASES = {
 }
 
 
+# 소유 확인된 QA 사용자에게 미실행 듣기 모드·난이도 한 건을 정상 인증으로 실행하고 결과 수와 상태를 출력한다.
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path, required=True)
@@ -65,6 +66,7 @@ def main() -> None:
     output.mkdir(parents=True)
     private = json.loads((directory / "secrets.private.json").read_text(encoding="utf-8"))
 
+    # 대상 계정의 종류를 결정한 뒤 로컬 로그인 또는 기존 브라우저 세션을 통해 신원을 확인한다.
     if args.qa_user == "local-user2":
         if args.browser_session is not None:
             parser.error("Local QA account does not use a Google browser session")
@@ -100,6 +102,7 @@ def main() -> None:
         if client.user_id != 3 or client.browser_public_id != "TC-GA5T-4LRB":
             raise ValueError("Expected isolated QA Google user3")
 
+    # 인증 결과를 확인한 다음 오늘 모드가 비어 있는지 읽어 기존 세트를 새 검증 결과로 세지 않게 한다.
     existing = bootstrap._qa_mysql_query(
         manifest,
         private,

@@ -19,6 +19,7 @@ from app.ai.providers.openai.response import OpenAIProviderResponseError
 from app.ai.providers.openai.schema import OpenAISchemaConfigurationError
 
 
+# 보존 중인 작문 평가 메서드의 예외 처리만 합성 입력으로 재생해 실패 유형·HTTP 상태·호출 수를 원본 지문과 함께 저장한다.
 async def main() -> None:
     # 준비: 원본 메서드의 AST만 로드한다. 퇴역 package를 런타임 app에 되살리지 않는다.
     ll = Path(__file__).resolve().parents[2] / "CatPjt-TranslaCat-ll"
@@ -68,6 +69,7 @@ async def main() -> None:
     class StatusFailure(RuntimeError):
         status_code = 400
 
+    # 보존본의 메서드만 메모리에서 로드한 뒤 SDK 실패와 데이터 형식 위반을 같은 호출 경계에서 시험한다.
     cases = [
         (
             "refusal",
@@ -127,6 +129,7 @@ async def main() -> None:
 
         class Provider:
             # 각 사례의 예외 생성기와 응답 유형을 기본값으로 고정한다.
+            # 현재 사례의 호출 수를 올리고 정해진 예외 또는 검증 실패를 일으킬 합성 형식을 반환한다.
             async def call(self, *, _create=create, _name=name, **kwargs):
                 nonlocal calls
                 calls += 1

@@ -25,6 +25,7 @@ CURRENCY_MINOR_UNITS.update(dict.fromkeys("BHD IQD JOD KWD LYD OMR TND".split(),
 CURRENCY_MINOR_UNITS.update(dict.fromkeys("CLF UYW".split(), 4))
 
 
+# 문자열 통화 코드를 대문자로 정규화해 등록된 코드만 반환한다. 누락이나 지원하지 않는 통화는 None이다.
 def normalize_currency(value: object) -> str | None:
     if not isinstance(value, str):
         return None

@@ -31,6 +31,7 @@ class OpenAIVoiceFinalTranslationProvider:
         del type_name
         return get_model_name_for_task("VOICE_TRANSLATION_TEXT")
 
+    # 확정 발화와 직전 문맥을 번역해 텍스트와 사용량을 반환한다. 미완료이거나 스키마와 맞지 않는 응답은 성공으로 반환하지 않는다.
     async def translate_voice_utterance(
         self,
         *,

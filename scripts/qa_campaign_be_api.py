@@ -104,6 +104,7 @@ ROUTES = {
 TASK_TYPES = {"DICTATION", "COMPREHENSION", "SUMMARY", "INTERPRETATION", "REPEAT_AFTER_AUDIO"}
 
 
+# JSON 구조를 순회해 알려진 비밀 필드의 값을 가린 복사본을 만든다. 나머지 QA 데이터와 원본 객체는 보존한다.
 def redact_credentials(value: Any) -> Any:
     if isinstance(value, dict):
         return {
@@ -132,6 +133,7 @@ def utc_now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+# 허용된 액션과 식별자로 메서드·경로·공급자 작업 표시를 반환한다. 잘못된 식별자는 경로를 만들기 전에 거부한다.
 def route(action: str, identifiers: dict[str, Any]) -> tuple[str, str, bool]:
     method, template, provider = ROUTES[action]
     for name in re.findall(r"\{([^}]+)\}", template):
@@ -147,12 +149,15 @@ def route(action: str, identifiers: dict[str, Any]) -> tuple[str, str, bool]:
     return method, BASE + template.format(**identifiers), provider
 
 
+# 수신 바이트의 크기·지문·형식을 반환한다. WAV라면 실제 프레임으로 시간을 계산하고 선언 MIME과 대조한다.
 def audio_metadata(body: bytes, content_type: str) -> dict[str, Any]:
     result: dict[str, Any] = {
         "bytes": len(body),
         "contentType": content_type,
         "sha256": hashlib.sha256(body).hexdigest(),
     }
+
+    # 해시로 바이트를 식별한 뒤 헤더를 기준으로 형식을 분류한다. MIME 선언만으로 오디오로 판단하지 않는다.
     if body.startswith(b"RIFF") and body[8:12] == b"WAVE":
         with wave.open(io.BytesIO(body), "rb") as source:
             result.update(
@@ -183,6 +188,7 @@ def audio_metadata(body: bytes, content_type: str) -> dict[str, Any]:
     return result
 
 
+# 한도 내 명시적 WAV와 QA 문맥으로 multipart 본문 및 MIME을 만든다. 다른 오디오 형식은 전송하지 않는다.
 def multipart(context: dict[str, Any], audio_path: Path) -> tuple[bytes, str]:
     if audio_path.stat().st_size > 15 * 1024 * 1024:
         raise ValueError("QA audio max15MiB")
@@ -190,6 +196,8 @@ def multipart(context: dict[str, Any], audio_path: Path) -> tuple[bytes, str]:
     metadata = audio_metadata(audio, "audio/wav")
     if metadata["format"] != "WAV":
         raise ValueError("Explicit QA source audio must be WAV; no codec inference")
+
+    # 파일 자체가 WAV인지 확인한 다음에만 무작위 경계로 메타데이터와 음성 바이트를 묶는다.
     boundary = "qa-" + os.urandom(16).hex()
     body = (
         (
@@ -208,6 +216,7 @@ def multipart(context: dict[str, Any], audio_path: Path) -> tuple[bytes, str]:
     return body, f"multipart/form-data; boundary={boundary}"
 
 
+# QA 출력 폴더에 동시에 한 기록 작업만 들어올 수 있게 잠금 파일을 만든다. 진입한 호출은 종료 시 잠금을 정리한다.
 @contextmanager
 def exclusive(directory: Path):
     lock = directory / "be-api.lock"
@@ -220,6 +229,7 @@ def exclusive(directory: Path):
 
 
 class Client:
+    # 소유 QA 인스턴스와 합성 계정 또는 기존 브라우저 계정을 검증하고 증빙 저장 위치를 만든다. 일치하지 않는 작업은 시작할 수 없다.
     def __init__(
         self,
         directory: Path,
@@ -274,6 +284,8 @@ class Client:
             if not identity.isdigit() or int(identity) <= 0:
                 raise ValueError("Browser user does not exist in the verified isolated QA DB")
             self.user_id = int(identity)
+
+        # 계정이 소유 범위인지 확인한 뒤 출력과 시도 기록을 별도 폴더에 연결한다.
         self.output = output_directory.resolve() if output_directory else self.directory / "be-api"
         self.output.mkdir(parents=True, exist_ok=True)
         self.ledger_path = self.output / "ledger.json"
@@ -314,6 +326,7 @@ class Client:
                 },
             )
 
+    # 검증된 현재 QA 계정의 로그인 토큰을 반환한다. 브라우저 계정이 달라지거나 만료가 임박하면 요청 전에 거부한다.
     def _access_token(self) -> str:
         if self.browser_session is None:
             return self.private["QA_APP_ACCESS_TOKEN"]
@@ -324,6 +337,7 @@ class Client:
             raise ValueError("Normal browser session must refresh; no auth bypass")
         return session["accessToken"]
 
+    # 허용 루트의 QA 요청 한 건을 실행해 기록을 반환한다. 쓰기에 해당하면 전송 전에 시도를 기록하고 같은 대상의 자동 재실행을 금지한다.
     def call(
         self,
         action: str,
@@ -374,6 +388,8 @@ class Client:
             identity += " " + str(discriminator)
         if action == "speaking-turn" and (payload or {}).get("rerecord") is True:
             identity += " RERECORD_ONCE"
+
+        # 이전 시도 검사와 새 기록 저장이 다른 QA 프로세스와 겹치지 않도록 같은 출력 폴더를 잠근다.
         with exclusive(self.output):
             ledger = (
                 json.loads(self.ledger_path.read_text(encoding="utf-8"))
@@ -399,6 +415,8 @@ class Client:
                 "request": {"method": method, "path": path, "body": payload},
                 "timeoutSeconds": timeout,
             }
+
+            # 통신이 시작된 뒤 결과를 잃어도 중복 실행을 막을 수 있게 STARTED를 먼저 저장한다.
             ledger.append(record)
             bootstrap._write_json(self.ledger_path, redact_credentials(ledger))
             begin = time.monotonic()
@@ -445,6 +463,7 @@ class Client:
                 )
                 record["error"] = {"type": type(error).__name__}
                 raise
+            # 일반 실패와 사용자 중단도 종료 시각과 함께 남긴다. 저장 전 자격 증명 필드를 다시 가린다.
             finally:
                 record["latencyMs"] = round((time.monotonic() - begin) * 1000)
                 record["finishedAt"] = utc_now()
@@ -455,6 +474,7 @@ class Client:
                 )
         return record
 
+    # 읽기 전용 생성 상태만 횟수·시간 한도 안에서 확인한다. 종료 상태에 도달하거나 조회가 실패하면 마지막 결과를 돌려준다.
     def poll(
         self,
         action: str,
@@ -486,6 +506,8 @@ class Client:
                 else body.get("status")
             )
             terminal = state in {"READY", "PARTIAL", "FAILED", "COMPLETED"}
+
+            # 듣기 문제 생성이 부분 완료 상태여도 생성이나 TTS가 계속되면 종료로 확정하지 않는다.
             if action == "listening-status" and (
                 body.get("generationInProgress") is True
                 or any(item.get("status") == "TTS_PENDING" for item in body.get("items", []))
@@ -499,6 +521,7 @@ class Client:
             time.sleep(interval_seconds)
         return last
 
+    # 초기 QA 합성 사용자에만 프로필 조건을 한 번 설정한다. 기존 진척이 있거나 대상 소유권이 없으면 쓰기 전에 중단한다.
     def seed_profile(self) -> dict[str, Any]:
         """Explicit synthetic precondition, NOT evidence of an executed Level Test."""
         if self.browser_session is not None:
@@ -523,6 +546,8 @@ class Client:
         )
         if before and before != "LEVEL_TEST_REQUIRED\tNULL":
             raise ValueError("Existing noninitial profile must not be overwritten")
+
+        # 기존 진도를 확인한 뒤 시작 상태를 먼저 기록해 실제 레벨 테스트 결과와 혼동하지 않도록 한다.
         report = {
             "userId": self.user_id,
             "before": before,
@@ -561,6 +586,7 @@ class Client:
         bootstrap._write_json(artifact, report)
         return report
 
+    # 현재 QA 사용자 연습 세트별 생성 상태와 문제·시도 개수를 읽어 기록한다. DB에는 조회만 실행한다.
     def counts(self) -> dict[str, Any]:
         query = (
             "SELECT s.id,s.domain,s.mode,s.generation_status,"
@@ -588,6 +614,7 @@ class Client:
         bootstrap._write_json(self.output / f"counts-{time.time_ns()}.json", report)
         return report
 
+    # 소유 연습 세트의 계획과 저장 문항을 비공개 검증 파일에 저장한다. 반환값에는 상태·건수와 파일 위치만 둔다.
     def practice_snapshot(self, set_id: int) -> dict[str, Any]:
         if type(set_id) is not int or set_id <= 0:
             raise ValueError("Positive owned practice set ID required")
@@ -603,6 +630,8 @@ class Client:
         if not raw or len(raw.splitlines()) != 1:
             raise ValueError("Expected exactly one synthetic user's practice set")
         identity, status, encoded, generation_token, generation_started_at = raw.split("\t")
+
+        # 세트 소유권을 확인한 뒤 동일 범위의 계획과 문제를 조회해 다른 사용자의 원문이 섞이지 않게 한다.
         request = json.loads(bytes.fromhex(encoded).decode("utf-8"))
         rows = bootstrap._qa_mysql_query(
             self.manifest,
@@ -660,6 +689,7 @@ class Client:
             "privateArtifact": str(path),
         }
 
+    # 현재 QA 사용자의 듣기 세트와 음성·교체 상태를 읽어 비공개 파일로 모은다. 결과에는 상태와 건수, 파일 위치만 포함한다.
     def listening_snapshot(self, set_id: int) -> dict[str, Any]:
         if type(set_id) is not int or set_id <= 0:
             raise ValueError("Positive owned Listening set ID required")
@@ -688,6 +718,8 @@ class Client:
                 "ORDER BY i.item_index,i.replacement_sequence;"
             ),
         )
+
+        # 항목마다 음성 준비 상태와 대체 순번을 보존해 생성 상태와 실제 재생 준비를 따로 확인할 수 있게 한다.
         items = []
         for row in rows.splitlines():
             (
@@ -740,6 +772,7 @@ class Client:
             "privateArtifact": str(path),
         }
 
+    # 정해진 듣기·말하기 요청 자료를 새 출력 폴더에 만든다. 요청 전송이나 모델 호출은 실행하지 않는다.
     def prepare_fixtures(self) -> dict[str, Any]:
         directory = self.output / "fixtures"
         directory.mkdir(exist_ok=False)
@@ -773,6 +806,7 @@ class Client:
             )
         return {"status": "PREPARED_NO_HTTP_CALL", "directory": str(directory), "fixtureCount": 6}
 
+    # 같은 합성 QA 사용자의 일반 로그인으로 토큰을 갱신한다. 브라우저 계정은 이 경로로 갱신하지 않는다.
     def renew_auth(self) -> dict[str, Any]:
         if self.browser_session is not None:
             raise ValueError(
@@ -798,6 +832,7 @@ class Client:
         bootstrap._write_json(self.output / f"auth-renewal-{time.time_ns()}.json", report)
         return report
 
+    # 소유 QA 계정의 문항 및 평가 행을 읽고 식별자·상태·지문을 기록한다. 결과에는 종류별 건수와 비공개 파일 위치를 반환한다.
     def persistence_inventory(self) -> dict[str, Any]:
         """Read-only identities/status/scores/hashes from this owned synthetic user."""
         uid = self.user_id
@@ -891,6 +926,7 @@ class Client:
             "privateArtifact": str(path),
         }
 
+    # 기존 QA 캠페인의 AI 실행 보고서에서 모델·프로세스·소스 지문 등 필요한 진단 필드만 반환한다.
     def ai_runtime_identity(self) -> dict[str, Any]:
         runtime = json.loads(
             (self.campaign_directory / "ai-server-runtime.json").read_text(encoding="utf-8")
@@ -911,6 +947,7 @@ class Client:
             )
         }
 
+    # 소유 세션과 문항의 저장된 평가 작업을 읽는다. 원래 요청을 비공개 파일에 보존하고 재전송 없이 상태를 반환한다.
     def speaking_evaluation_snapshot(self, session_id: int, problem: int) -> dict[str, Any]:
         if (
             type(session_id) is not int
@@ -951,6 +988,7 @@ class Client:
         )
         return {"status": status, "failureCode": code, "privateArtifact": str(path)}
 
+    # 세션과 턴이 같은 QA 사용자에게 속하는 경우에만 저장 상태를 읽는다. 결과는 비공개 파일에 기록한다.
     def speaking_turn_snapshot(self, session_id: int, turn_id: int) -> dict[str, Any]:
         if any(type(value) is not int or value <= 0 for value in (session_id, turn_id)):
             raise ValueError("Positive session/turn identity required")
@@ -1030,6 +1068,7 @@ class Client:
         return {"sessionId": session_id, "turnId": turn_id, "privateArtifact": str(path)}
 
 
+# QA 시도 기록에서 공개 가능한 상태와 건수만 고른다. 응답 본문 전체와 요청 자격 증명은 반환하지 않는다.
 def summary(record: dict[str, Any]) -> dict[str, Any]:
     body = (record.get("response") or {}).get("body") or {}
     safe_keys = {
@@ -1063,6 +1102,7 @@ def summary(record: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+# 허용된 QA 작업과 출력 위치를 확인해 지정한 경로 한 곳으로 넘긴다. HTTP 작업의 표준 출력은 안전한 요약이다.
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -1098,6 +1138,8 @@ def main() -> None:
     if args.run_label is not None and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", args.run_label):
         raise ValueError("Invalid QA run label")
     output_directory = args.directory / "be-api-runs" / args.run_label if args.run_label else None
+
+    # 실행 위치와 이름을 검사한 뒤 소유 범위가 확인된 클라이언트로 개별 작업을 분기한다.
     client = Client(args.directory, output_directory=output_directory)
     if args.action == "seed-profile-fixture":
         result = client.seed_profile()

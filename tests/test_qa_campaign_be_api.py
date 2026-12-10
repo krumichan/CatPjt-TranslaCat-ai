@@ -9,6 +9,7 @@ import pytest
 from scripts import qa_campaign_be_api as qa
 
 
+# 모의 소유 매니페스트와 합성 로그인 파일로 QA 클라이언트를 만든다. 저장 경로는 테스트 임시 폴더로 제한한다.
 def client(tmp_path, monkeypatch):
     manifest = {"campaign": "test-qa", "names": {"database": "only_qa"}}
     monkeypatch.setattr(qa.bootstrap, "_owned_manifest", lambda directory: manifest)
@@ -23,6 +24,7 @@ def client(tmp_path, monkeypatch):
     return qa.Client(tmp_path)
 
 
+# 경로 생성 결과와 공급자 실행 여부를 대조하고 잘못된 모드·식별자를 요청 시작 전에 거부하는지 확인한다.
 def test_route_identity_and_provider_boundary():
     assert qa.route("reading-start", {"mode": "STRUCTURE"}) == (
         "GET",
@@ -42,6 +44,7 @@ def test_route_identity_and_provider_boundary():
             qa.route("vocabulary-status", {"set_id": value})
 
 
+# 브라우저 세션의 Google 식별자를 소유 사용자와 조회로 연결하고, 기존 합성 프로필 시드와 뒤늦은 사용자 변경을 거부하는지 확인한다.
 def test_browser_identity_is_existing_normal_google_user_and_cannot_seed_legacy_fixture(
     tmp_path, monkeypatch
 ):
@@ -72,6 +75,7 @@ def test_browser_identity_is_existing_normal_google_user_and_cannot_seed_legacy_
         value._access_token()
 
 
+# 모델 호출 허용이 없으면 HTTP 전송과 시도 기록을 만들기 전에 요청을 차단하는지 확인한다.
 def test_provider_call_refused_before_network_or_ledger(tmp_path, monkeypatch):
     value = client(tmp_path, monkeypatch)
     monkeypatch.setattr(
@@ -82,6 +86,7 @@ def test_provider_call_refused_before_network_or_ledger(tmp_path, monkeypatch):
     assert not value.ledger_path.exists()
 
 
+# 만료 세션은 쓰기 기회를 소모하지 않고 갱신 후 첫 전송만 실행한다. 불확실한 실패도 재실행하지 않고 자격증명을 남기지 않는지 확인한다.
 def test_expired_browser_auth_does_not_consume_http_mutation_or_persist_credentials(
     tmp_path, monkeypatch
 ):
@@ -99,6 +104,7 @@ def test_expired_browser_auth_does_not_consume_http_mutation_or_persist_credenti
     starts = []
 
     class Opener:
+        # 전송을 받는 순간 시도 상태가 기록됐는지 확인하고 통신 결과가 불확실한 타임아웃을 발생시킨다.
         def open(self, request, timeout):
             starts.append(request)
             # The uncertain-I/O boundary must still be durable before HTTP.
@@ -131,6 +137,7 @@ def test_expired_browser_auth_does_not_consume_http_mutation_or_persist_credenti
     assert json.loads(ledger_text)[0]["status"] == "FAILED"
 
 
+# 브라우저 세션의 공개 사용자 ID가 바뀌면 외부 전송과 QA 시도 기록을 만들지 않는지 확인한다.
 def test_browser_identity_preflight_failure_does_not_create_http_ledger(tmp_path, monkeypatch):
     value = client(tmp_path, monkeypatch)
     session = tmp_path / "normal-session.private.json"
@@ -153,6 +160,7 @@ def test_browser_identity_preflight_failure_does_not_create_http_ledger(tmp_path
     assert list(value.output.glob("*-reading-start.json")) == []
 
 
+# 실행 결과가 불확실한 쓰기 실패를 기록한 뒤 같은 리소스로 다시 쓰지 않고 토큰과 원본 오류를 배제하는지 확인한다.
 def test_failed_write_is_flushed_and_never_automatically_repeated(tmp_path, monkeypatch):
     value = client(tmp_path, monkeypatch)
     starts = []
@@ -174,6 +182,7 @@ def test_failed_write_is_flushed_and_never_automatically_repeated(tmp_path, monk
     assert len(list(value.output.glob("0001-vocabulary-answer.json"))) == 1
 
 
+# HTTP 작업을 중단해도 마지막 상태와 완료 시각·걸린 시간을 검증 기록에 남기는지 확인한다.
 def test_keyboard_interrupt_retains_partial_record(tmp_path, monkeypatch):
     value = client(tmp_path, monkeypatch)
 
@@ -189,6 +198,7 @@ def test_keyboard_interrupt_retains_partial_record(tmp_path, monkeypatch):
     assert record["finishedAt"] and record["latencyMs"] >= 0
 
 
+# 실제 WAV 헤더·재생 시간과 MIME을 대조하고 헤더가 없는 바이트는 형식을 알 수 없다고 반환하는지 확인한다.
 def test_real_wav_structure_and_mime_not_just_nonempty_bytes():
     output = io.BytesIO()
     with wave.open(output, "wb") as audio:
@@ -203,6 +213,7 @@ def test_real_wav_structure_and_mime_not_just_nonempty_bytes():
     assert qa.audio_metadata(b"not-audio", "audio/wav")["format"] == "UNKNOWN"
 
 
+# 명시 WAV 없는 발화 전송과 고정 QA 건수를 벗어난 생성 요청을 전송 전에 거부하는지 확인한다.
 def test_audio_upload_never_claims_microphone_capture(tmp_path, monkeypatch):
     value = client(tmp_path, monkeypatch)
     with pytest.raises(ValueError, match="explicit WAV"):
@@ -211,6 +222,7 @@ def test_audio_upload_never_claims_microphone_capture(tmp_path, monkeypatch):
         value.call("listening-create", allow_provider=True, payload={"itemCount": 6})
 
 
+# 조회로 합성 사용자의 기존 진행을 찾으면 프로필을 다시 만들지 않고 중단하는지 확인한다.
 def test_profile_fixture_does_not_overwrite_existing_progress(tmp_path, monkeypatch):
     value = client(tmp_path, monkeypatch)
     queries = []
@@ -225,6 +237,7 @@ def test_profile_fixture_does_not_overwrite_existing_progress(tmp_path, monkeypa
     assert len(queries) == 2 and all(query.startswith("SELECT") for query in queries)
 
 
+# 사용자용 요약에는 세트 식별자만 남기고 원문 문항과 자격 증명은 제외하는지 확인한다.
 def test_summary_omits_raw_question_and_private_headers():
     result = qa.summary(
         {
@@ -241,6 +254,7 @@ def test_summary_omits_raw_question_and_private_headers():
     assert "secret" not in str(result) and "raw-content" not in str(result)
 
 
+# 조회 액션만 제한된 횟수로 호출하고 종료 상태에 도달하면 즉시 멈추는지 확인한다.
 def test_poll_is_read_only_bounded_and_stops_at_terminal(tmp_path, monkeypatch):
     value = client(tmp_path, monkeypatch)
     starts = []
@@ -265,6 +279,7 @@ def test_poll_is_read_only_bounded_and_stops_at_terminal(tmp_path, monkeypatch):
     assert len(starts) == 2
 
 
+# 말하기 턴 번호가 다르면 요청을 각각 기록하되 같은 턴의 새 멱등 키가 추가 쓰기를 허용하지 않는지 확인한다.
 def test_normal_multiple_speaking_turns_have_source_identity_not_payload_retry(
     tmp_path, monkeypatch
 ):
@@ -301,6 +316,7 @@ def test_normal_multiple_speaking_turns_have_source_identity_not_payload_retry(
     assert len(json.loads(value.ledger_path.read_text(encoding="utf-8"))) == 2
 
 
+# 소유한 사용자 범위에서만 스냅샷을 조회하고 원문 문제와 계획을 비공개 파일에 분리하는지 확인한다.
 def test_private_persisted_snapshot_uses_owned_user_scope_and_raw_content_not_stdout(
     tmp_path, monkeypatch
 ):
@@ -308,6 +324,7 @@ def test_private_persisted_snapshot_uses_owned_user_scope_and_raw_content_not_st
     queries = []
     request = json.dumps({"vocabularyPlan": {"slots": []}}).encode().hex()
 
+    # 첫 조회에는 계획과 세트 정보를, 다음 조회에는 문제 원문과 정답의 저장 형태를 돌려준다.
     def query(manifest, private, sql):
         queries.append(sql)
         if len(queries) == 1:
@@ -324,6 +341,7 @@ def test_private_persisted_snapshot_uses_owned_user_scope_and_raw_content_not_st
     assert artifact["generationToken"] == "fresh-token"
 
 
+# PARTIAL이라도 생성 진행 플래그가 켜져 있으면 다음 상태를 확인하는지 검증한다.
 def test_listening_partial_progress_is_not_terminal_poll_state(tmp_path, monkeypatch):
     value = client(tmp_path, monkeypatch)
     calls = []
@@ -346,6 +364,7 @@ def test_listening_partial_progress_is_not_terminal_poll_state(tmp_path, monkeyp
     assert len(calls) == 2 and result["response"]["body"]["status"] == "READY"
 
 
+# 비공개 검증 파일용 복사본에서도 임시 업로드 토큰과 암호를 가리며 입력 객체와 QA 문구는 보존하는지 확인한다.
 def test_private_capture_still_redacts_ephemeral_upload_credentials():
     original = {
         "body": {
@@ -361,10 +380,12 @@ def test_private_capture_still_redacts_ephemeral_upload_credentials():
     assert original["body"]["uploadToken"] == "ephemeral"
 
 
+# 문항 생성이 끝났어도 음성이 아직 준비되지 않았으면 다음 조회에서 준비 건수를 다시 확인하는지 검증한다.
 def test_source_daily_set_generation_complete_can_still_have_pending_tts(tmp_path, monkeypatch):
     value = client(tmp_path, monkeypatch)
     calls = []
 
+    # 첫 조회에는 생성 완료와 음성 대기를 같이 표시한다. 다음 조회는 음성까지 준비한 상태로 돌려준다.
     def respond(*args, **kwargs):
         calls.append(1)
         return {
@@ -386,6 +407,7 @@ def test_source_daily_set_generation_complete_can_still_have_pending_tts(tmp_pat
     assert len(calls) == 2 and result["response"]["body"]["readyItemCount"] == 5
 
 
+# QA 소유 사용자의 저장 상태를 조회만 하고 암호·업로드 토큰 열은 요청하지 않는지 확인한다.
 def test_persistence_inventory_is_read_only_and_scoped_to_owned_synthetic_user(
     tmp_path, monkeypatch
 ):
@@ -404,6 +426,7 @@ def test_persistence_inventory_is_read_only_and_scoped_to_owned_synthetic_user(
     assert report["counts"]["listeningEvaluations"] == 1
 
 
+# 실패한 말하기 평가 요청을 다시 전송하지 않고 조회해, 원본 데이터는 비공개 파일에만 보관하는지 확인한다.
 def test_speaking_failed_job_snapshot_preserves_exact_private_request_without_replay(
     tmp_path, monkeypatch
 ):

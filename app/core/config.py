@@ -6,6 +6,7 @@ from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+# 설정 로더에 넘길 환경 파일 경로를 반환한다. 명시한 값은 존재하는 절대 경로여야 한다.
 def _settings_environment_file() -> str:
     # 명시한 실행 도구의 파일만 읽는다. 미지정 기존 실행은 종전 .env 계약을 유지한다.
     configured = os.environ.get("AI_SETTINGS_ENV_FILE")
@@ -268,6 +269,7 @@ class Settings(BaseSettings):
             raise ValueError("AI_VOICE_MIN_FRAME_DURATION_MS must not exceed the maximum")
         return self
 
+    # 복구와 일반 호출의 동시성·접수 한도, 복구 최소 시간과 전체 기한의 관계를 검증한다.
     @model_validator(mode="after")
     def validate_receipt_vision_limits(self) -> "Settings":
         if self.RECEIPT_VISION_MAX_RECOVERY_IN_FLIGHT > self.RECEIPT_VISION_MAX_IN_FLIGHT:
@@ -276,6 +278,8 @@ class Settings(BaseSettings):
             )
         if self.RECEIPT_VISION_MAX_PENDING < self.RECEIPT_VISION_MAX_IN_FLIGHT:
             raise ValueError("RECEIPT_VISION_MAX_PENDING must cover the in-flight limit")
+
+        # 슬롯 한도를 확인한 뒤 복구 시작에 요구하는 최소 시간이 전체 기한을 넘는 설정을 거부한다.
         if (
             self.RECEIPT_VISION_RECOVERY_MIN_REMAINING_SECONDS
             > self.RECEIPT_ANALYSIS_TOTAL_TIMEOUT_SECONDS

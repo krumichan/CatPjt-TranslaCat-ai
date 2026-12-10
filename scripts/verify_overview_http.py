@@ -24,6 +24,7 @@ BASELINE = (
 )
 
 
+# 격리 MySQL에서 학습 자료가 있는 합성 계정을 반환한다. 명시적으로 선택하면 해당 계정의 선행 레벨 자료도 보정한다.
 def accounts(repair_prerequisite: bool = False) -> list[tuple[int, str]]:
     # 명시된 테스트 컨테이너와 scratch catalog만 사용한다. 비밀번호는 메모리에만 둔다.
     inspected = json.loads(subprocess.check_output(["docker", "inspect", CONTAINER], text=True))[0]
@@ -34,6 +35,8 @@ def accounts(repair_prerequisite: bool = False) -> list[tuple[int, str]]:
         for row in inspected["Config"]["Env"]
         if row.startswith("MYSQL_ROOT_PASSWORD=")
     )
+
+    # 컨테이너 확인 뒤 기능별로 합성 계정을 뽑고, 여러 기능에 있는 계정은 ID 기준으로 한 번만 선택한다.
     selected: dict[int, str] = {}
     for feature in ("writing", "practice", "listening", "speaking", "level_test"):
         table = {
@@ -112,6 +115,7 @@ def accounts(repair_prerequisite: bool = False) -> list[tuple[int, str]]:
     return list(selected.items())
 
 
+# 격리 HTTP 비교에 사용할 짧은 수명의 외부 계정 토큰을 합성한다. 반환한 토큰은 로컬 테스트 요청에 전달한다.
 def external_token(user: int, email: str) -> str:
     def encode(value: object) -> str:
         return (
@@ -126,6 +130,8 @@ def external_token(user: int, email: str) -> str:
         + "."
         + encode({"sub": email, "id": user, "iat": now, "exp": now + 120})
     )
+
+    # 헤더와 사용자·만료 정보를 하나의 입력으로 조립한 다음 시험용 서명을 계산한다.
     signature = (
         base64.urlsafe_b64encode(
             hmac.new(bytes(range(64)), unsigned.encode(), hashlib.sha512).digest()
@@ -136,6 +142,7 @@ def external_token(user: int, email: str) -> str:
     return unsigned + "." + signature
 
 
+# 구조나 값이 처음 다른 위치의 경로를 돌려준다. 양쪽이 모두 일치하면 None이며 원본 값은 출력하지 않는다.
 def difference(left: object, right: object, path: str = "$") -> str | None:
     if isinstance(left, dict) and isinstance(right, dict):
         if left.keys() != right.keys():
@@ -148,6 +155,8 @@ def difference(left: object, right: object, path: str = "$") -> str | None:
             ),
             None,
         )
+
+    # 배열 길이를 먼저 확인해 추가·누락을 값 차이와 구분하고, 길이가 같을 때만 인덱스별로 비교한다.
     if isinstance(left, list) and isinstance(right, list):
         if len(left) != len(right):
             return path + ".length"
@@ -162,6 +171,7 @@ def difference(left: object, right: object, path: str = "$") -> str | None:
     return None if left == right else path
 
 
+# 같은 합성 계정으로 BE 공개 경로와 LL 내부 경로의 오류 상태·코드를 비교한다. 모두 일치할 때 실행한 요청 수를 반환한다.
 def verify_boundaries(client: httpx.Client, user: int, email: str) -> int:
     # 잘못된 조회 조건과 공개 ID 형식 오류가 BE를 지나도 LL 상태·코드를 유지하는지 확인한다.
     cases = [
@@ -202,6 +212,7 @@ def verify_boundaries(client: httpx.Client, user: int, email: str) -> int:
     return len(cases) * 2
 
 
+# 합성 사용자 조회를 BE와 LL에서 비교하고 모드에 따라 원래 정책의 결과를 저장하거나 대조한다. 계약 불일치 시 실패로 끝낸다.
 def main(
     cutover: bool, repair_prerequisite: bool, boundaries: bool = False, current: bool = False
 ) -> None:
@@ -216,6 +227,8 @@ def main(
         if saved
         else accounts(repair_prerequisite)
     )
+
+    # 비교 기준과 계정을 먼저 정하고 대시보드 조건과 기록 필터의 조합을 동일한 순서로 구성한다.
     paths = [
         "dashboard?source=" + source
         for source in ("ALL", "WRITING", "SPEAKING", "LISTENING", "READING", "VOCABULARY")
@@ -225,6 +238,8 @@ def main(
         "history?period=30d",
         "history?source=LISTENING&period=30d&status=COMPLETED",
     ]
+
+    # 각 경로에 대해 공개 응답의 body와 LL 본문을 직접 비교한다. 모든 응답을 얻은 뒤 기준 파일을 읽거나 갱신하는 판단을 한다.
     with httpx.Client(timeout=25) as client:
         for user, email in selected:
             assert email.endswith("@example.test")

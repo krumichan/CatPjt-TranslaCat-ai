@@ -20,6 +20,7 @@ from scripts.qa_campaign_budget import atomic_json
 from scripts.qa_campaign_integration import _owned_manifest
 
 
+# 기록된 모델과 입출력 토큰으로 알려진 사용량의 QA 추정 비용을 반환한다. 단가를 모르는 성공은 오류로 처리한다.
 def _estimate(attempts: list[dict[str, Any]]) -> float:
     """QA reservation-rate estimate, not an invoice or billing receipt."""
     amount = 0.0
@@ -40,12 +41,15 @@ def _estimate(attempts: list[dict[str, Any]]) -> float:
     return round(amount, 5)
 
 
+# 소유권이 확인된 QA 출력의 실행 결과를 집계하고 독립 검토 자료와 정답·밴드 키를 각각 저장한다. 모델과는 통신하지 않는다.
 def review(output: Path) -> dict[str, Any]:
     _owned_manifest(output.parent / "integration-environment")
     manifest = json.loads((output / "reading-comparison-manifest.json").read_text(encoding="utf-8"))
     rows: list[dict[str, Any]] = []
     blinded: list[dict[str, Any]] = []
     key: list[dict[str, Any]] = []
+
+    # 계획 순서대로 결과를 읽어 미실행 건도 기록한다. 저장 결과의 사례와 실험군이 계획과 일치해야 집계한다.
     for target in manifest["runOrder"]:
         case_id, arm = target["caseId"], target["arm"]
         artifact = output / f"{case_id}-{arm}.json"
@@ -72,6 +76,8 @@ def review(output: Path) -> dict[str, Any]:
             "actualProviderModels": source.get("modelCounts"),
         }
         rows.append(row)
+
+        # 실행 상태와 비용의 원래 집계를 먼저 저장한다. 그다음 실험군의 가림 표식을 결정하고 밴드와 정답은 비공개 키에 둔다.
         label = (
             "X"
             if (int(hashlib.sha256(case_id.encode()).hexdigest(), 16) % 2 == 0) == (arm == "A")
@@ -91,6 +97,7 @@ def review(output: Path) -> dict[str, Any]:
                 ],
             }
         )
+        # 검토 묶음에는 검토자가 읽을 지문과 문항만 포함하고, 앞서 분리한 정답·밴드는 넣지 않는다.
         for response in source["responses"]:
             questions = response["questions"]
             if not questions:
@@ -113,6 +120,8 @@ def review(output: Path) -> dict[str, Any]:
                     ],
                 }
             )
+
+    # 모든 실험군 처리를 마친 뒤 요약과 가림 자료를 별개 파일에 저장한다. 생성 결과는 독립 검토 상태로 남긴다.
     result = {
         "status": "REVIEW_PACKET_PREPARED",
         "rows": rows,
@@ -130,6 +139,7 @@ def review(output: Path) -> dict[str, Any]:
     return result
 
 
+# 명령행의 QA 출력 폴더에 검토 자료를 작성하고 표준 출력에는 행 수, 상태별 수와 호출 횟수만 표시한다.
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)

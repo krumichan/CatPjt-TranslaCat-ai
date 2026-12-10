@@ -36,6 +36,7 @@ class OpenAITranscribeVoiceSttProvider:
     supports_partial = False
     supports_stt_prefetch = True
 
+    # SDK 소유권을 기록하고 확정과 미리보기 슬롯을 따로 만든다. 각 슬롯 최대값은 인자 검증에서 제한한다.
     def __init__(
         self,
         *,
@@ -81,6 +82,7 @@ class OpenAITranscribeVoiceSttProvider:
         if self._owns_client and self._client is not None:
             await self._client.close()
 
+    # PCM을 받아 확정과 미리보기의 슬롯·기한으로 전사한다. 빈 입력은 즉시 비우고 공급자 오류는 음성 파이프라인 오류로 전달한다.
     async def transcribe_pcm(
         self,
         pcm_bytes: bytes,
@@ -120,6 +122,7 @@ class OpenAITranscribeVoiceSttProvider:
         try:
             async with asyncio.timeout(timeout_seconds):
                 async with slots:
+                    # 슬롯을 기다리는 중 런타임이 닫힐 수 있어 HTTP 요청 직전에 준비 상태를 다시 확인한다.
                     if not self.ready:
                         raise self._not_ready()
                     response = await client.with_options(max_retries=0).audio.transcriptions.create(
@@ -184,6 +187,7 @@ class OpenAITranscribeVoiceSttProvider:
         )
 
 
+# 제공자 언어 목록을 기본 코드로 정리한다. 비지원 언어는 보존하고 지원 언어가 유일하지 않으면 추정하지 않는다.
 def _detected_language(languages: list[_TranscribeLanguage]) -> str | None:
     # 비지원 언어가 섞였으면 이전 언어 잠금으로 우회하지 못하도록 명시적으로 보존한다.
     detected: set[str] = set()
@@ -192,6 +196,8 @@ def _detected_language(languages: list[_TranscribeLanguage]) -> str | None:
         code = _LANGUAGE_ALIASES.get(code, code)
         if code != "und":
             detected.add(code)
+
+    # 별칭을 합친 뒤 비지원 우선 판정을 수행해야 혼합 응답을 이전 지원 언어로 처리하지 않는다.
     unsupported = sorted(detected - SUPPORTED_VOICE_LANGUAGES)
     if unsupported:
         return unsupported[0]

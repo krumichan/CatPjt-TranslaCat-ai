@@ -35,8 +35,10 @@ _PROVIDER_LOCK = threading.Lock()
 _PROVIDER_CALL_COUNT = 0
 
 
+# 분석에 사용되는 소스 파일의 경로와 바이트로 지문을 반환한다. 파일을 읽을 수 없으면 호출자에게 오류를 알린다.
 def receipt_source_fingerprint(root: Path = _ROOT) -> str:
     digest = hashlib.sha256()
+    # 경로 순서를 고정하고 각 경로와 내용을 NUL로 구분해 파일 경계와 바이트 변경을 지문에 반영한다.
     for relative in sorted(_SOURCE_FILES):
         path = root / relative
         digest.update(relative.encode("utf-8"))
@@ -46,6 +48,7 @@ def receipt_source_fingerprint(root: Path = _ROOT) -> str:
     return digest.hexdigest()
 
 
+# 일반 체크아웃이나 별도 작업 디렉터리의 HEAD를 읽는다. Git 파일을 읽을 수 없으면 None이다.
 def _git_head(root: Path) -> str | None:
     git_marker = root / ".git"
     try:
@@ -55,6 +58,8 @@ def _git_head(root: Path) -> str | None:
             if not marker.startswith("gitdir:"):
                 return None
             git_dir = (root / marker.split(":", 1)[1].strip()).resolve()
+
+        # 실제 Git 디렉터리를 찾은 뒤 참조형 HEAD와 직접 커밋을 구분해 최종 값을 읽는다.
         head = (git_dir / "HEAD").read_text("utf-8").strip()
         if head.startswith("ref:"):
             ref = head.split(":", 1)[1].strip()
@@ -86,6 +91,7 @@ def record_receipt_provider_call() -> None:
         _PROVIDER_CALL_COUNT += 1
 
 
+# 고정된 프로세스 지문과 현재 제공자 호출 수를 포함한 실행 식별 정보를 반환한다.
 def get_receipt_runtime_identity() -> ReceiptRuntimeIdentity:
     with _PROVIDER_LOCK:
         calls = _PROVIDER_CALL_COUNT

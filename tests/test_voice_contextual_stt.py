@@ -15,6 +15,7 @@ REPEATED_UNSUPPORTED = "ac yn yw'r gweithio yn yw'r gweithio yn yw'r gweithio yn
 CLEAR_ENGLISH = "Four strong ideas can make our words more useful to listeners."
 
 
+# 원문, 감지 언어와 확신도가 지정된 합성 STT 응답을 반환한다.
 def stt_result(text: str, language: str, confidence: float) -> VoiceSttResult:
     return VoiceSttResult(
         text=text,
@@ -30,11 +31,13 @@ class RecordingStt:
     ready = True
     model_version = "fake-stt"
 
+    # 자동 감지의 첫 결과와 언어 고정 재시도에 사용할 결과 또는 오류를 보관한다.
     def __init__(self, original: VoiceSttResult, candidate: VoiceSttResult | Exception) -> None:
         self.original = original
         self.candidate = candidate
         self.languages: list[str | None] = []
 
+    # 지정 언어를 기록하고 자동 감지면 첫 결과를, 언어 지정이면 준비한 후보 또는 예외를 반환한다.
     async def transcribe_pcm(
         self,
         pcm_bytes: bytes,
@@ -53,6 +56,7 @@ class RecordingStt:
 
 
 class UnusedTranslationProvider:
+    # 언어 인식만 확인하는 시험이 번역까지 진행하면 즉시 실패하도록 한다.
     async def translate_voice_utterance(
         self,
         *,
@@ -65,6 +69,7 @@ class UnusedTranslationProvider:
         raise AssertionError("Contextual STT tests must not call translation")
 
 
+# 원격 재생 채널의 기존 잠금·수동 언어 설정을 반영한 음성 문맥을 만든다. 실제 음성 판정과 번역은 대역으로 제한한다.
 def context(
     stt: RecordingStt,
     *,
@@ -88,6 +93,8 @@ def context(
             "frameDurationMs": 100,
         },
     }
+
+    # 사용자 모드와 잠금을 먼저 구성한 뒤 인식 대역을 연결해 재시도 판단만 실행한다.
     return VoiceChannelStreamContext(
         VoiceStreamOpen.model_validate(payload),
         stt_provider=stt,
@@ -97,6 +104,7 @@ def context(
 
 
 class VoiceContextualSttTest(unittest.IsolatedAsyncioTestCase):
+    # 낮은 확신의 반복 결과만 기존 언어로 다시 인식한다. 분명한 후보를 선택해도 강제 언어의 확신도는 기록하지 않는지 확인한다.
     async def test_low_confidence_repetition_uses_existing_language_only_when_retry_is_clear(self):
         # 준비
         original = stt_result(REPEATED_UNSUPPORTED, "cy", 0.58)
@@ -111,6 +119,7 @@ class VoiceContextualSttTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result.language_confidence)
         self.assertEqual(stt.languages, [None, "en"])
 
+    # 문장이 자연스럽거나 감지 확신이 높은 비지원 언어는 영어로 강제 재시도하지 않고 처음 결과를 유지하는지 확인한다.
     async def test_natural_or_confident_unsupported_language_is_not_forced_to_english(self):
         # 준비 / 실행: 반복 환각과 구분되는 비지원 언어 입력을 보존한다.
         cases = [
@@ -125,6 +134,7 @@ class VoiceContextualSttTest(unittest.IsolatedAsyncioTestCase):
             self.assertIs(result, original)
             self.assertEqual(stt.languages, [None])
 
+    # 사용자가 언어를 지정했거나 자동 채널의 잠금이 없으면 언어 문맥 재시도를 적용하지 않는지 확인한다.
     async def test_manual_language_and_unlocked_channel_do_not_use_contextual_retry(self):
         # 준비 / 실행: 사용자의 수동 언어 필터와 잠금 전 자동 감지를 보존한다.
         original = stt_result(REPEATED_UNSUPPORTED, "cy", 0.58)
@@ -138,6 +148,7 @@ class VoiceContextualSttTest(unittest.IsolatedAsyncioTestCase):
             self.assertIs(result, original)
             self.assertEqual(stt.languages, [None])
 
+    # 첫 감지를 복구하려고 재시도해도 후보가 약하거나 실패했다면 원래 감지 결과를 유지하는지 확인한다.
     async def test_weak_or_failed_retry_keeps_original_language_rejection(self):
         # 준비 / 실행: 강제 언어 출력이 반복되거나 공급자가 실패하면 원래 판정을 유지한다.
         original = stt_result(REPEATED_UNSUPPORTED, "cy", 0.58)
@@ -149,6 +160,7 @@ class VoiceContextualSttTest(unittest.IsolatedAsyncioTestCase):
             self.assertIs(result, original)
             self.assertEqual(stt.languages, [None, "en"])
 
+    # 최종 STT의 남은 기한이 부족하면 첫 감지 결과를 반환하고 두 번째 인식을 시작하지 않는지 확인한다.
     async def test_retry_does_not_extend_the_final_stt_deadline(self):
         # 준비
         original_timeout = settings.AI_VOICE_STT_FINAL_TIMEOUT_SECONDS
