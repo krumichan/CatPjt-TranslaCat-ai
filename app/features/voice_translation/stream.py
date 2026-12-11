@@ -27,6 +27,7 @@ from app.features.voice_translation.language import (
     normalize_confidence,
     normalize_voice_language,
 )
+from app.features.voice_translation.prompts import VOICE_TRANSLATION_CONTEXT_MAX_CHARS
 from app.features.voice_translation.realtime_preview import (
     VoicePreviewJob,
     VoicePreviewProvider,
@@ -39,6 +40,7 @@ from app.features.voice_translation.speech_detector import (
 )
 from app.features.voice_translation.stable_prefix import StablePrefixAssembler
 from app.features.voice_translation.stt import VoiceSttProvider, VoiceSttResult
+from app.features.voice_translation.transcript_quality import clean_transcript, script_language
 from app.features.voice_translation.translation import VoiceTranslationService
 from app.schemas.voice_translation import (
     SUPPORTED_VOICE_LANGUAGES,
@@ -1040,9 +1042,10 @@ class VoiceChannelStreamContext:
                 ),
             )
 
+        # 원문 길이와 소유권을 확인한 뒤 순서대로 소비할 수 있는 준비 결과를 돌려준다.
         stt_finalize_ms = max(0, int((time.perf_counter() - stt_started) * 1000))
         self._check_final_job_ownership(job)
-        source_text = stt_result.text.strip()
+        source_text = clean_transcript(stt_result.text)
         if not source_text:
             return _PreparedUtterance(no_speech=True)
         if len(source_text) > 10_000:
@@ -1054,12 +1057,24 @@ class VoiceChannelStreamContext:
                     retryable=False,
                 ),
             )
+        # 한글·가나가 지배적인 원문만 수동 언어의 보조 근거로 삼는다.
+        # 라틴 문자만으로는 언어를 바꾸지 않아 실제 외국어가 필터를 통과하지 않는다.
+        manual_language = self.stream_open.manual_source_language
+        if (
+            manual_language is not None
+            and stt_result.language_confidence is None
+            and normalize_voice_language(stt_result.language) != manual_language
+            and script_language(source_text) == manual_language
+        ):
+            stt_result = replace(stt_result, language=manual_language, trusted_language=True)
+
         return _PreparedUtterance(
-            stt_result=stt_result,
+            stt_result=replace(stt_result, text=source_text),
             stt_finalize_ms=stt_finalize_ms,
             speech_evidence_ms=speech_evidence_ms,
         )
 
+    # 한 발화의 준비 결과를 순서에 맞게 확정하고 사용자 언어 정책으로 번역한다. 취소된 결과로 채널 문맥을 바꾸지 않는다.
     async def _finalize_utterance(self, job: _FinalizationJob) -> None:
         identity = job.identity
         utterance = job.utterance
@@ -1233,7 +1248,8 @@ class VoiceChannelStreamContext:
         )
         # 과거 잠금으로 번역한 미확정 언어는 다음 문장의 문맥 근거로 재사용하지 않는다.
         if observation.detected_language == source_language:
-            self._last_completed_source_text = source_text
+            context = "\n".join(part for part in (previous_source_text, source_text) if part)
+            self._last_completed_source_text = context[-VOICE_TRANSLATION_CONTEXT_MAX_CHARS:]
             self._last_completed_source_language = source_language
             self._last_completed_sequence = identity.sequence
             self._last_completed_end_offset_ms = utterance.ended_at_offset_ms

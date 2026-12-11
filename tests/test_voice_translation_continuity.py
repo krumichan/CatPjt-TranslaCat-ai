@@ -132,6 +132,19 @@ async def test_nearby_context_crosses_only_confirmed_silence_even_if_vad_arrives
     assert not context._context_no_speech_sequences
 
 
+@pytest.mark.asyncio
+async def test_nearby_fragments_keep_more_than_the_immediate_previous_source() -> None:
+    """연속 문장은 이전 용어와 부정 표현을 현재 문장의 참고 문맥으로 전달한다."""
+    context, provider = make_context()
+    await speech(context, 1, "The API was proposed,", start=0, end=900)
+    await speech(context, 2, "but it was not approved.", start=1000, end=1900)
+    await speech(context, 3, "Let's check it tomorrow.", start=2000, end=2900)
+
+    assert provider.previous_source_texts == [
+        None, "The API was proposed,", "The API was proposed,\nbut it was not approved.",
+    ]
+
+
 # 두 발화 사이의 번호를 관측하지 못했으면 해당 구간을 무음으로 추정해 문맥을 전달하지 않는지 확인한다.
 @pytest.mark.asyncio
 async def test_unobserved_skipped_sequence_is_a_context_barrier():
