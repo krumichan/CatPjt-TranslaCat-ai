@@ -151,7 +151,7 @@ async def test_hosted_stt_prepares_only_one_ahead_and_keeps_ordered_translation_
         assert translation.previous_source_texts == [
             None,
             "Synthetic sentence 1.",
-            "Synthetic sentence 2.",
+            "Synthetic sentence 1.\nSynthetic sentence 2.",
         ]
         assert context._prefetched_job is None
     finally:
