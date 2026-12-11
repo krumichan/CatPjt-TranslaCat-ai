@@ -17,12 +17,19 @@ from fastapi import (
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
+from app.ai.ports import StructuredTextGenerationProvider
 from app.api.dependencies import (
+    get_model_execution_provider,
     get_voice_stream_service,
     get_voice_translation_service,
 )
 from app.core.config import settings
 from app.features.voice_translation.errors import VoicePipelineException
+from app.features.voice_translation.meeting_notes import (
+    VoiceMeetingNotes,
+    VoiceMeetingNotesRequest,
+    generate_meeting_notes,
+)
 from app.features.voice_translation.stream import (
     VoiceChannelStreamContext,
     VoiceStreamApplicationService,
@@ -43,6 +50,7 @@ from app.schemas.voice_translation import (
 )
 
 router = APIRouter(prefix="/voice", tags=["Internal Voice Translation V2"])
+_meeting_notes_slots = asyncio.Semaphore(2)
 
 
 class _StreamOpenTimeout(Exception):
@@ -147,6 +155,29 @@ async def retry_voice_translation(
             status_code=status_code,
             detail=exc.as_error().model_dump(by_alias=True, mode="json"),
         ) from exc
+
+
+@router.post(
+    "/meeting-notes",
+    response_model=VoiceMeetingNotes,
+    dependencies=[Depends(verify_internal_service_api_key)],
+)
+async def voice_meeting_notes(
+    request: VoiceMeetingNotesRequest,
+    provider: Annotated[StructuredTextGenerationProvider, Depends(get_model_execution_provider)],
+) -> VoiceMeetingNotes:
+    """認証済みの確定発話から議事録を作る。ライブ音声処理とは別の枠を使う。"""
+    if _meeting_notes_slots.locked():
+        raise HTTPException(status_code=429, detail="VOICE_MEETING_NOTES_BUSY")
+
+    # 실시간 STT·번역 슬롯을 사용하지 않고, 제공자 응답과 검증을 별도로 제한한다.
+    try:
+        async with _meeting_notes_slots, asyncio.timeout(55):
+            return await generate_meeting_notes(provider, request)
+    except TimeoutError as exc:
+        raise HTTPException(status_code=504, detail="VOICE_MEETING_NOTES_TIMEOUT") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="VOICE_MEETING_NOTES_FAILED") from exc
 
 
 # STT와 번역 모델 식별자, 스트림 개수 및 수용 상태를 반환한다. 서비스가 준비되지 않으면 같은 응답 본문으로 503을 보낸다.
