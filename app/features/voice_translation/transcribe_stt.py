@@ -11,6 +11,7 @@ from app.ai.providers.openai.http_client import create_openai_http_client
 from app.core.config import settings
 from app.features.voice_translation.errors import VoicePipelineException
 from app.features.voice_translation.stt import VoiceSttResult
+from app.features.voice_translation.transcript_quality import script_language
 from app.schemas.voice_translation import SUPPORTED_VOICE_LANGUAGES, VoiceErrorCode, VoiceStage
 
 _LANGUAGE_ALIASES = {"eng": "en", "kor": "ko", "jpn": "ja"}
@@ -162,7 +163,7 @@ class OpenAITranscribeVoiceSttProvider:
             ) from exc
         return self._result(
             text=transcript.text.strip(),
-            language=_detected_language(transcript.languages),
+            language=_detected_language(transcript.languages, transcript.text),
         )
 
     def _result(self, *, text: str, language: str | None) -> VoiceSttResult:
@@ -188,7 +189,7 @@ class OpenAITranscribeVoiceSttProvider:
 
 
 # 제공자 언어 목록을 기본 코드로 정리한다. 비지원 언어는 보존하고 지원 언어가 유일하지 않으면 추정하지 않는다.
-def _detected_language(languages: list[_TranscribeLanguage]) -> str | None:
+def _detected_language(languages: list[_TranscribeLanguage], text: str = "") -> str | None:
     # 비지원 언어가 섞였으면 이전 언어 잠금으로 우회하지 못하도록 명시적으로 보존한다.
     detected: set[str] = set()
     for language in languages:
@@ -197,7 +198,12 @@ def _detected_language(languages: list[_TranscribeLanguage]) -> str | None:
         if code != "und":
             detected.add(code)
 
-    # 별칭을 합친 뒤 비지원 우선 판정을 수행해야 혼합 응답을 이전 지원 언어로 처리하지 않는다.
+    # 기술 용어가 섞인 발화는 후보 언어와 지배적인 실제 문자가 일치할 때만 해소한다.
+    dominant = script_language(text)
+    if len(detected) > 1 and dominant is not None and dominant in detected:
+        return dominant
+
+    # 문자 근거가 없으면 비지원·동률을 그대로 남겨 이전 잠금으로 오인하지 않게 한다.
     unsupported = sorted(detected - SUPPORTED_VOICE_LANGUAGES)
     if unsupported:
         return unsupported[0]
