@@ -9,7 +9,11 @@ import pytest
 
 from app.features.voice_translation.errors import VoicePipelineException
 from app.features.voice_translation.local_translation import LocalVoiceTranslationProvider
-from app.features.voice_translation.stream import VoiceProcessingProviders, VoiceStreamApplicationService
+from app.features.voice_translation.stream import (
+    VoiceProcessingProviders,
+    VoiceStreamApplicationService,
+    _preserves_transcript_coverage,
+)
 from app.features.voice_translation.stt import VoiceSttResult
 from app.features.voice_translation.translation import VoiceTranslationService
 from app.schemas.voice_translation import (
@@ -19,6 +23,20 @@ from app.schemas.voice_translation import (
     VoiceStreamOpen,
 )
 from tests.test_voice_translation import pcm_frame, stream_open_payload
+
+
+@pytest.mark.parametrize(
+    ("original", "candidate", "accepted"),
+    [
+        ("이번 배포는 on Thursday.", "이번 발표는.", False),
+        ("이번 배포는 on Thursday", "이번 배포는 on Thursday.", True),
+        ("", "Not Friday.", True),
+        ("Do not send the report.", "", False),
+    ],
+)
+def test_selective_recognition_preserves_mixed_utterance_coverage(original, candidate, accepted):
+    """재인식으로 원문의 일부가 빠지는 경우와 최초 인식이 비어 있는 경우를 구분한다."""
+    assert _preserves_transcript_coverage(original, candidate) is accepted
 
 
 @pytest.mark.asyncio
