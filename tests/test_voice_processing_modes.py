@@ -12,7 +12,12 @@ from app.features.voice_translation.local_translation import LocalVoiceTranslati
 from app.features.voice_translation.stream import VoiceProcessingProviders, VoiceStreamApplicationService
 from app.features.voice_translation.stt import VoiceSttResult
 from app.features.voice_translation.translation import VoiceTranslationService
-from app.schemas.voice_translation import VoiceProcessingMode, VoiceStreamOpen
+from app.schemas.voice_translation import (
+    VoicePipelineCompletedEvent,
+    VoicePipelineFailedEvent,
+    VoiceProcessingMode,
+    VoiceStreamOpen,
+)
 from tests.test_voice_translation import pcm_frame, stream_open_payload
 
 
@@ -54,8 +59,8 @@ async def test_free_stream_uses_only_local_recognition_and_translation():
         for value in [4000] * 7 + [0] * 6:
             await stream.feed_audio(pcm_frame(value))
         async with asyncio.timeout(3):
-            while (event := await stream.next_event()).type != "PIPELINE_COMPLETED":
-                assert event.type != "PIPELINE_FAILED"
+            while not isinstance(event := await stream.next_event(), VoicePipelineCompletedEvent):
+                assert not isinstance(event, VoicePipelineFailedEvent), event
 
         # 검증: 자동 언어로 문장을 각각 번역하고 동일한 음성을 유료 모델로 보내지 않는다.
         assert local_stt.transcribe_pcm.await_count == 1
