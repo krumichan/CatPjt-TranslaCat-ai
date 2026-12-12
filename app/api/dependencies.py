@@ -11,13 +11,15 @@ from app.features.speech_to_text.runtime_policy import speaking_runtime
 from app.features.translation.service import TranslationService
 from app.features.voice_translation.final_translation import OpenAIVoiceFinalTranslationProvider
 from app.features.voice_translation.hosted_stt import OpenAIWhisperVoiceSttProvider
+from app.features.voice_translation.local_translation import LocalVoiceTranslationProvider
 from app.features.voice_translation.preview_translation import OpenAIVoicePreviewTranslationProvider
-from app.features.voice_translation.realtime_preview import OpenAILivePreviewProvider
+from app.features.voice_translation.realtime_preview import LiveVoiceSttProvider, OpenAILivePreviewProvider
 from app.features.voice_translation.speech_detector import SileroSpeechEvidenceGuard
-from app.features.voice_translation.stream import VoiceStreamApplicationService
+from app.features.voice_translation.stream import VoiceProcessingProviders, VoiceStreamApplicationService
 from app.features.voice_translation.stt import FasterWhisperVoiceSttProvider, VoiceSttProvider
 from app.features.voice_translation.transcribe_stt import OpenAITranscribeVoiceSttProvider
 from app.features.voice_translation.translation import VoiceTranslationService
+from app.schemas.voice_translation import VoiceProcessingMode
 from app.services.ocr_service import OCRService
 from app.services.stt_service import STTService
 
@@ -59,6 +61,45 @@ _voice_translation_service = VoiceTranslationService(
     OpenAIVoiceFinalTranslationProvider(_model_execution_provider)
     if settings.AI_TEXT_PROVIDER == "openai" else _ai_provider
 )
+_voice_local_translator = LocalVoiceTranslationProvider(enabled=settings.AI_VOICE_LOCAL_TRANSLATION_ENABLED)
+_voice_file_stt = (
+    _voice_stt_provider
+    if isinstance(_voice_stt_provider, OpenAITranscribeVoiceSttProvider)
+    else OpenAITranscribeVoiceSttProvider()
+)
+_voice_mode_providers = {
+    VoiceProcessingMode.FREE: VoiceProcessingProviders(
+        stt=FasterWhisperVoiceSttProvider(_speech_runtime),
+        translation=VoiceTranslationService(
+            _voice_local_translator, max_retries=0, max_concurrency=1,
+            timeout_seconds=8, total_timeout_seconds=8,
+        ),
+        supports_target=_voice_local_translator.supports_target,
+    ),
+    VoiceProcessingMode.FINAL: VoiceProcessingProviders(_voice_file_stt, _voice_translation_service),
+}
+if settings.OPENAI_API_KEY:
+    _live_preview = OpenAILivePreviewProvider(settings.OPENAI_API_KEY)
+    _live_stt = LiveVoiceSttProvider(_live_preview)
+    _live_manual_language = (
+        _voice_stt_provider
+        if isinstance(_voice_stt_provider, OpenAIWhisperVoiceSttProvider)
+        else OpenAIWhisperVoiceSttProvider()
+    )
+    _live_translation = VoiceTranslationService(
+        OpenAIVoicePreviewTranslationProvider(_model_execution_provider),
+        max_retries=0, max_concurrency=2, timeout_seconds=3, total_timeout_seconds=3,
+    )
+    _voice_mode_providers.update({
+        VoiceProcessingMode.LIVE: VoiceProcessingProviders(
+            _live_stt, _voice_translation_service, _live_preview, _live_manual_language, _live_translation,
+        ),
+        VoiceProcessingMode.LIVE_ENHANCED: VoiceProcessingProviders(
+            _live_stt, _voice_translation_service, _live_preview, _live_manual_language, _live_translation,
+            supplemental=_voice_file_stt,
+        ),
+    })
+
 _voice_stream_service = VoiceStreamApplicationService(
     stt_provider=_voice_stt_provider,
     translation_service=_voice_translation_service,
@@ -81,6 +122,7 @@ _voice_stream_service = VoiceStreamApplicationService(
         )
         if settings.AI_VOICE_REALTIME_PREVIEW_ENABLED else None
     ),
+    processing_providers=_voice_mode_providers,
 )
 
 

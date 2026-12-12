@@ -143,6 +143,7 @@ class Settings(BaseSettings):
     AI_VOICE_STT_PROVIDER: Literal["faster-whisper", "openai", "openai-transcribe"] = (
         "faster-whisper"
     )
+    AI_VOICE_LOCAL_TRANSLATION_ENABLED: bool = False
     # 실시간 임시 번역은 별도 품질/비용 검증 후 명시 활성화한다.
     AI_VOICE_REALTIME_PREVIEW_ENABLED: bool = False
     AI_VOICE_REALTIME_PREVIEW_MIN_AUDIO_MS: int = Field(default=1800, ge=1200, le=4000)
