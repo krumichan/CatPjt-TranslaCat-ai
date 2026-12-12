@@ -33,7 +33,7 @@ _TASK_POLICIES: dict[str, AiTaskModelPolicy] = {
     "VOICE_TRANSLATION": AiTaskModelPolicy(AiModelTier.LUNA, "none", 2048),
     "VOICE_TRANSLATION_TEXT": AiTaskModelPolicy(AiModelTier.LUNA, "none", 768),
     "VOICE_TRANSLATION_PREVIEW": AiTaskModelPolicy(AiModelTier.LUNA, "none", 768),
-    "VOICE_MEETING_NOTES": AiTaskModelPolicy(AiModelTier.MINI, "low", 8192, "medium"),
+    "VOICE_MEETING_NOTES": AiTaskModelPolicy(AiModelTier.LUNA, "low", 8192, "medium"),
     "RECEIPT_ANALYSIS": AiTaskModelPolicy(AiModelTier.LUNA, "none", 16384),
     # 구매 역할·과거 맥락을 해석하는 가계부 분석만 강화한다. 다른 작업의 모델은 유지한다.
     "ACCOUNT_BOOK_SPENDING_ANALYSIS": AiTaskModelPolicy(AiModelTier.SPENDING_COACH, "medium", 12288, "medium"),
