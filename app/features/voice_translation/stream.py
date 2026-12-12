@@ -88,6 +88,21 @@ def _is_repetitive_transcript(text: str) -> bool:
     return len(words) >= 8 and len(set(words)) / len(words) <= 0.40
 
 
+# 추가 인식의 원문이 크게 줄면, 언어가 바뀐 뒷부분까지 잃을 수 있어 기존 결과를 유지한다.
+def _preserves_transcript_coverage(original: str, candidate: str) -> bool:
+    original = clean_transcript(original)
+    candidate = clean_transcript(candidate)
+    if not candidate or _is_repetitive_transcript(candidate):
+        return False
+    if not original or _is_repetitive_transcript(original):
+        return True
+
+    # 공백·문장부호 차이를 제외하고 두 결과의 실제 문자량을 비교한다.
+    original_letters = sum(character.isalnum() for character in original)
+    candidate_letters = sum(character.isalnum() for character in candidate)
+    return candidate_letters * 3 >= original_letters * 2
+
+
 @dataclass(frozen=True)
 class _UtteranceIdentity:
     key: str
@@ -1120,7 +1135,7 @@ class VoiceChannelStreamContext:
                     self._supplemental_stt_provider.transcribe_pcm(pcm, language=None, is_final=True),
                     2.5,
                 )
-                if clean_transcript(candidate.text) and not _is_repetitive_transcript(candidate.text):
+                if _preserves_transcript_coverage(original.text, candidate.text):
                     original = candidate
             except (TimeoutError, VoicePipelineException):
                 pass
