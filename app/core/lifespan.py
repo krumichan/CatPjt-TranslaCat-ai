@@ -35,7 +35,7 @@ async def lifespan(app: FastAPI):
         await get_voice_speech_evidence_guard().warm_up()
         # 외부 Voice 인식에서는 사용하지 않는 CPU 모델을 미리 적재하지 않는다.
         # 기존 파일 STT와 Speaking은 각 서비스의 기존 lazy warm-up을 유지한다.
-        if settings.AI_VOICE_STT_PROVIDER == "faster-whisper":
+        if settings.AI_VOICE_STT_PROVIDER == "faster-whisper" or settings.AI_VOICE_LOCAL_TRANSLATION_ENABLED:
             await get_speech_runtime().warm_up()
 
     if settings.OCR_WARM_UP and not settings.RECEIPT_VISION_DISABLE_OCR_WARMUP:

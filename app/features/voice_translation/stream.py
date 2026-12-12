@@ -5,6 +5,7 @@ import logging
 import re
 import time
 from collections import deque
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from typing import TypeAlias
 from uuid import uuid4
@@ -29,6 +30,7 @@ from app.features.voice_translation.language import (
 )
 from app.features.voice_translation.prompts import VOICE_TRANSLATION_CONTEXT_MAX_CHARS
 from app.features.voice_translation.realtime_preview import (
+    LiveVoiceSttProvider,
     VoicePreviewJob,
     VoicePreviewProvider,
     VoicePreviewUpdate,
@@ -52,6 +54,7 @@ from app.schemas.voice_translation import (
     VoiceNoSpeechEvent,
     VoicePipelineCompletedEvent,
     VoicePipelineFailedEvent,
+    VoiceProcessingMode,
     VoiceSpeechStartedEvent,
     VoiceStage,
     VoiceStreamClosedEvent,
@@ -64,6 +67,20 @@ from app.schemas.voice_translation import (
 logger = logging.getLogger(__name__)
 _MAX_TRANSLATION_CONTEXT_GAP_MS = 5000
 _MAX_TRANSLATION_CONTEXT_SILENCE_SEGMENTS = 256
+_LOCAL_MAX_UTTERANCE_MS = 4500
+
+
+@dataclass(frozen=True)
+class VoiceProcessingProviders:
+    """세션 모드에 허용된 공급자와 선택적 보완 경로를 묶는다."""
+
+    stt: VoiceSttProvider
+    translation: VoiceTranslationService
+    preview: VoicePreviewProvider | None = None
+    manual_language: VoiceSttProvider | None = None
+    preview_translation: VoiceTranslationService | None = None
+    supplemental: VoiceSttProvider | None = None
+    supports_target: Callable[[str], Awaitable[bool]] | None = None
 
 
 def _is_repetitive_transcript(text: str) -> bool:
@@ -134,6 +151,7 @@ class VoiceChannelStreamContext:
         preview_language_provider: VoiceSttProvider | None = None,
         preview_translation_service: VoiceTranslationService | None = None,
         preview_slots: asyncio.Semaphore | None = None,
+        supplemental_stt_provider: VoiceSttProvider | None = None,
     ) -> None:
         self.stream_open = stream_open
         self.stt_provider = stt_provider
@@ -144,6 +162,10 @@ class VoiceChannelStreamContext:
         self._preview_translation_service = preview_translation_service
         self._preview_slots = preview_slots or asyncio.Semaphore(1)
         self._preview_jobs: dict[str, VoicePreviewJob] = {}
+        self._supplemental_stt_provider = supplemental_stt_provider
+        self._auto_translation = (
+            stream_open.processing_mode is not None and stream_open.manual_source_language is None
+        )
 
         frame_duration_ms = stream_open.audio_format.frame_duration_ms
         input_capacity = max(
@@ -173,10 +195,14 @@ class VoiceChannelStreamContext:
             ),
         )
         policy = stream_open.policy
+        # CPU 인식은 발화가 길어지면 마감 시간을 넘길 수 있어 무료 모드만 더 짧게 자른다.
+        maximum_utterance_ms = policy.max_utterance_duration_ms
+        if stream_open.processing_mode == VoiceProcessingMode.FREE:
+            maximum_utterance_ms = min(maximum_utterance_ms, _LOCAL_MAX_UTTERANCE_MS)
         self._vad = VoiceActivityDetector(
             endpointing_silence_ms=policy.endpointing_silence_ms,
             minimum_utterance_ms=policy.min_utterance_duration_ms,
-            maximum_utterance_ms=policy.max_utterance_duration_ms,
+            maximum_utterance_ms=maximum_utterance_ms,
             start_evidence_ms=settings.AI_VOICE_VAD_START_EVIDENCE_MS,
             partial_interval_ms=settings.AI_VOICE_PARTIAL_INTERVAL_MS,
             pre_roll_ms=settings.AI_VOICE_VAD_PRE_ROLL_MS,
@@ -542,8 +568,10 @@ class VoiceChannelStreamContext:
         assembler = self._current_assembler
         if identity is None or assembler is None:
             return
-        if self._preview_provider is not None and self._preview_language_provider is not None:
+        if self._preview_provider is not None:
             self._offer_realtime_preview(partial, identity)
+            return
+        if self.stream_open.processing_mode is not None:
             return
         if self._pending_final_jobs:
             return
@@ -574,7 +602,7 @@ class VoiceChannelStreamContext:
             or len(self._preview_jobs) >= 2
             or len(self._pending_final_jobs) >= 2
             or self._preview_provider is None
-            or self._preview_language_provider is None
+            or (not self._auto_translation and self._preview_language_provider is None)
             or self._preview_translation_service is None
         ):
             return
@@ -605,7 +633,7 @@ class VoiceChannelStreamContext:
         job = VoicePreviewJob(
             partial,
             provider=self._preview_provider,
-            language_provider=self._preview_language_provider,
+            language_provider=None if self._auto_translation else self._preview_language_provider,
             translation_service=self._preview_translation_service,
             speech_guard=self.speech_evidence_guard,
             target_language=self.stream_open.target_language,
@@ -1011,7 +1039,9 @@ class VoiceChannelStreamContext:
         job.stage = VoiceStage.STT
         try:
             stt_result = await asyncio.wait_for(
-                self.stt_provider.transcribe_pcm(
+                self._transcribe_selected_mode(job, normalized_pcm)
+                if self.stream_open.processing_mode is not None
+                else self.stt_provider.transcribe_pcm(
                     normalized_pcm, language=None, is_final=True, initial_prompt=None
                 )
                 if getattr(self.stt_provider, "supports_stt_prefetch", False)
@@ -1074,6 +1104,54 @@ class VoiceChannelStreamContext:
             speech_evidence_ms=speech_evidence_ms,
         )
 
+    # 실시간 완료 원문을 재사용하고, 관리자 보완 모드에서만 저음량·강제 구분·반복 결과를 추가 확인한다.
+    async def _transcribe_selected_mode(self, job: _FinalizationJob, pcm: bytes) -> VoiceSttResult:
+        preview = self._preview_jobs.get(job.identity.key)
+        preview_source = await preview.final_source(1.25) if preview is not None else ""
+
+        # 짧은 발화나 미리보기 연결 실패는 같은 모드의 기본 공급자로 한 번만 확정한다.
+        original = LiveVoiceSttProvider.result(preview_source) if preview_source else (
+            await self.stt_provider.transcribe_pcm(pcm, language=None, is_final=True)
+        )
+        if self._supplemental_stt_provider is not None and self._needs_supplement(job, original):
+            try:
+                # 보완 결과를 받지 못하면 정상적으로 얻은 실시간 원문을 보존한다.
+                candidate = await asyncio.wait_for(
+                    self._supplemental_stt_provider.transcribe_pcm(pcm, language=None, is_final=True),
+                    2.5,
+                )
+                if clean_transcript(candidate.text) and not _is_repetitive_transcript(candidate.text):
+                    original = candidate
+            except (TimeoutError, VoicePipelineException):
+                pass
+
+        # 수동 선택은 감지 결과를 강제하지 않는다. 실시간 모델이 제공하지 않는 언어 근거만 독립적으로 확인한다.
+        if (
+            self.stream_open.manual_source_language is not None
+            and self._preview_language_provider is not None
+            and original.text.strip()
+        ):
+            detected = await self._preview_language_provider.transcribe_pcm(pcm, language=None, is_final=False)
+            original = replace(
+                original,
+                language=detected.language,
+                language_confidence=detected.language_confidence,
+                trusted_language=detected.trusted_language,
+            )
+        return original
+
+    # 보정 전에 측정한 음량을 사용해 조용한 발화에서만 선택적 재인식을 유도한다.
+    @staticmethod
+    def _needs_supplement(job: _FinalizationJob, result: VoiceSttResult) -> bool:
+        import numpy as np
+
+        samples = np.frombuffer(job.utterance.pcm_bytes, dtype="<i2").astype(np.float32) / 32768
+        rms = float(np.sqrt(np.mean(samples ** 2))) if samples.size else 0.0
+        return (
+            job.utterance.forced_split or 0 < rms < 0.025
+            or not clean_transcript(result.text) or _is_repetitive_transcript(result.text)
+        )
+
     # 한 발화의 준비 결과를 순서에 맞게 확정하고 사용자 언어 정책으로 번역한다. 취소된 결과로 채널 문맥을 바꾸지 않는다.
     async def _finalize_utterance(self, job: _FinalizationJob) -> None:
         identity = job.identity
@@ -1117,7 +1195,8 @@ class VoiceChannelStreamContext:
                 trusted_language=stt_result.trusted_language,
             )
         except VoicePipelineException as exc:
-            language_error = exc
+            if not self._auto_translation:
+                language_error = exc
             detected = normalize_voice_language(stt_result.language)
             observation = VoiceLanguageObservation(
                 detected_language=detected,
@@ -1149,7 +1228,7 @@ class VoiceChannelStreamContext:
             if language_error is not None:
                 raise language_error
             job.stage = VoiceStage.TRANSLATION
-            source_language = self._language.resolve_translation_source(
+            source_language = "auto" if self._auto_translation else self._language.resolve_translation_source(
                 detected_language=observation.detected_language,
                 confidence=observation.confidence,
                 trusted_language=stt_result.trusted_language,
@@ -1163,8 +1242,9 @@ class VoiceChannelStreamContext:
             )
             previous_source_text = (
                 self._last_completed_source_text
-                if self._last_completed_source_language == source_language
-                and observation.detected_language == source_language
+                if self._last_completed_source_language == observation.detected_language
+                and observation.detected_language is not None
+                and (self._auto_translation or observation.detected_language == source_language)
                 and self._has_only_silence_context_gap(identity.sequence)
                 and gap_ms is not None
                 and gap_ms <= _MAX_TRANSLATION_CONTEXT_GAP_MS
@@ -1247,10 +1327,12 @@ class VoiceChannelStreamContext:
             )
         )
         # 과거 잠금으로 번역한 미확정 언어는 다음 문장의 문맥 근거로 재사용하지 않는다.
-        if observation.detected_language == source_language:
+        if observation.detected_language is not None and (
+            self._auto_translation or observation.detected_language == source_language
+        ):
             context = "\n".join(part for part in (previous_source_text, source_text) if part)
             self._last_completed_source_text = context[-VOICE_TRANSLATION_CONTEXT_MAX_CHARS:]
-            self._last_completed_source_language = source_language
+            self._last_completed_source_language = observation.detected_language
             self._last_completed_sequence = identity.sequence
             self._last_completed_end_offset_ms = utterance.ended_at_offset_ms
         else:
@@ -1466,6 +1548,7 @@ class VoiceStreamApplicationService:
         preview_provider: VoicePreviewProvider | None = None,
         preview_language_provider: VoiceSttProvider | None = None,
         preview_translation_service: VoiceTranslationService | None = None,
+        processing_providers: dict[VoiceProcessingMode, VoiceProcessingProviders] | None = None,
     ) -> None:
         self.stt_provider = stt_provider
         self.translation_service = translation_service
@@ -1473,6 +1556,7 @@ class VoiceStreamApplicationService:
         self.preview_provider = preview_provider
         self.preview_language_provider = preview_language_provider
         self.preview_translation_service = preview_translation_service
+        self._processing_providers = processing_providers or {}
         self._preview_slots = asyncio.Semaphore(settings.AI_VOICE_REALTIME_PREVIEW_MAX_CONCURRENCY)
         self._streams: dict[str, VoiceChannelStreamContext] = {}
         self._accepting_streams = True
@@ -1499,7 +1583,20 @@ class VoiceStreamApplicationService:
         self,
         stream_open: VoiceStreamOpen,
     ) -> VoiceChannelStreamContext:
-        if not self.ready:
+        # 인증된 BE가 저장한 모드로만 공급자를 고른다. 명시 모드에서 빠진 경로는 다른 모드로 넘기지 않는다.
+        mode = stream_open.processing_mode
+        if mode is None and VoiceProcessingMode.LIVE in self._processing_providers:
+            mode = VoiceProcessingMode.LIVE
+            stream_open = stream_open.model_copy(update={"processing_mode": mode})
+        providers = self._processing_providers.get(mode) if mode is not None else VoiceProcessingProviders(
+            self.stt_provider, self.translation_service, self.preview_provider,
+            self.preview_language_provider, self.preview_translation_service,
+        )
+        if (
+            providers is None or not self._accepting_streams or not self.speech_evidence_guard.ready
+            or not providers.stt.ready or not providers.translation.ready
+            or (providers.supports_target is not None and not await providers.supports_target(stream_open.target_language))
+        ):
             raise VoicePipelineException(
                 code=VoiceErrorCode.MODEL_NOT_READY,
                 stage=VoiceStage.RUNTIME,
@@ -1508,7 +1605,7 @@ class VoiceStreamApplicationService:
             )
         key = self._stream_key(stream_open)
         async with self._lock:
-            if not self.ready:
+            if not self._accepting_streams or not providers.stt.ready or not providers.translation.ready:
                 raise VoicePipelineException(
                     code=VoiceErrorCode.MODEL_NOT_READY,
                     stage=VoiceStage.RUNTIME,
@@ -1532,13 +1629,14 @@ class VoiceStreamApplicationService:
                 )
             context = VoiceChannelStreamContext(
                 stream_open,
-                stt_provider=self.stt_provider,
-                translation_service=self.translation_service,
+                stt_provider=providers.stt,
+                translation_service=providers.translation,
                 speech_evidence_guard=self.speech_evidence_guard,
-                preview_provider=self.preview_provider,
-                preview_language_provider=self.preview_language_provider,
-                preview_translation_service=self.preview_translation_service,
+                preview_provider=providers.preview,
+                preview_language_provider=providers.manual_language,
+                preview_translation_service=providers.preview_translation,
                 preview_slots=self._preview_slots,
+                supplemental_stt_provider=providers.supplemental,
             )
             self._streams[key] = context
         await context.start()
@@ -1568,6 +1666,15 @@ class VoiceStreamApplicationService:
             shutdown = getattr(self.preview_language_provider, "shutdown", None)
             if shutdown is not None:
                 await shutdown()
+        # 새 모드가 공유하는 파일·언어 확인 클라이언트는 한 번씩만 종료한다.
+        closed_providers = {id(self.stt_provider), id(self.preview_language_provider)}
+        for providers in self._processing_providers.values():
+            for provider in (providers.stt, providers.manual_language, providers.supplemental):
+                if id(provider) not in closed_providers:
+                    closed_providers.add(id(provider))
+                    shutdown = getattr(provider, "shutdown", None)
+                    if shutdown is not None:
+                        await shutdown()
 
     async def _close_for_shutdown(self, stream: VoiceChannelStreamContext) -> None:
         try:

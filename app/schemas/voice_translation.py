@@ -34,6 +34,13 @@ class VoiceSourceLanguageMode(str, Enum):
     MANUAL = "MANUAL"
 
 
+class VoiceProcessingMode(str, Enum):
+    FREE = "FREE"
+    LIVE = "LIVE"
+    LIVE_ENHANCED = "LIVE_ENHANCED"
+    FINAL = "FINAL"
+
+
 class VoiceErrorCode(str, Enum):
     UNAUTHORIZED = "VOICE_AI_UNAUTHORIZED"
     INVALID_STREAM_OPEN = "VOICE_AI_INVALID_STREAM_OPEN"
@@ -93,6 +100,7 @@ class VoiceStreamOpen(VoiceCamelCaseModel):
     session_id: str = Field(..., min_length=1, max_length=100)
     channel: VoiceChannel
     mode: VoiceMode
+    processing_mode: VoiceProcessingMode | None = None
     source_language_mode: VoiceSourceLanguageMode = VoiceSourceLanguageMode.AUTO
     manual_source_language: str | None = Field(default=None, min_length=2, max_length=3)
     last_locked_language: str | None = Field(default=None, min_length=2, max_length=3)
@@ -293,14 +301,14 @@ class VoiceTranslationRetryRequest(VoiceCamelCaseModel):
     session_id: str = Field(..., min_length=1, max_length=100)
     segment_id: int = Field(..., ge=1)
     source_text: str = Field(..., min_length=1, max_length=10_000)
-    source_language: str = Field(..., min_length=2, max_length=3)
+    source_language: str = Field(..., min_length=2, max_length=4)
     target_language: str = Field(..., min_length=2, max_length=3)
 
     # 재시도 요청의 원문과 대상 언어가 지원 목록에 들어야 한다. 조건을 만족한 요청을 그대로 돌려준다.
     @model_validator(mode="after")
     def validate_supported_languages(self) -> VoiceTranslationRetryRequest:
-        if self.source_language not in SUPPORTED_VOICE_LANGUAGES:
-            raise ValueError("sourceLanguage must be one of ko, ja, en")
+        if self.source_language != "auto" and self.source_language not in SUPPORTED_VOICE_LANGUAGES:
+            raise ValueError("sourceLanguage must be auto or one of ko, ja, en")
         if self.target_language not in SUPPORTED_VOICE_LANGUAGES:
             raise ValueError("targetLanguage must be one of ko, ja, en")
         return self
