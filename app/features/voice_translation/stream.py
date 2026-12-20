@@ -1229,10 +1229,9 @@ class VoiceChannelStreamContext:
     async def _primary_transcript(self, job: _FinalizationJob, pcm: bytes) -> VoiceSttResult:
         preview = self._preview_jobs.get(job.identity.key)
 
-        # 진행 중인 인식이 끝나기 직전에 같은 음성을 다시 보내지 않는다. 실패 시 재처리할 시간은 남긴다.
+        # 진행 중인 연결은 바깥의 STT 마감까지 유지한다. 연결이 실제로 끝난 경우에만 다시 보낸다.
         if preview is not None:
-            drain_seconds = min(3.5, settings.AI_VOICE_STT_FINAL_TIMEOUT_SECONDS / 2)
-            preview_source = await preview.final_source(drain_seconds)
+            preview_source = await preview.final_source(settings.AI_VOICE_STT_FINAL_TIMEOUT_SECONDS)
             if preview_source:
                 return LiveVoiceSttProvider.result(preview_source)
             preview.cancel()
@@ -1253,34 +1252,56 @@ class VoiceChannelStreamContext:
             logger.info("Voice supplemental STT skipped kind=%s", type(exc).__name__)
             return None
 
-    # 보완 모드의 저음량·강제 분할은 확정 인식과 동시에 한 번만 확인한다. 나머지는 원문을 보고 판단한다.
+    # 자동 보완만 같은 발화의 두 확정 경로를 쓴다. 성공한 보완을 주 인식의 타임아웃과 함께 버리지 않는다.
+    async def _enhanced_transcript(self, job: _FinalizationJob, pcm: bytes) -> VoiceSttResult:
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        deadline = min(job.deadline, started + settings.AI_VOICE_STT_FINAL_TIMEOUT_SECONDS)
+        budget = max(0.0, deadline - started)
+        immediate = job.utterance.forced_split or 0 < job.utterance.rms < 0.025
+        primary = asyncio.create_task(self._primary_transcript(job, pcm))
+        try:
+            # 일반 음량은 주 인식이 정상 종료되면 보완 비용을 쓰지 않는다.
+            if not immediate:
+                await asyncio.wait({primary}, timeout=min(3.5, budget / 2))
+                if primary.done() and primary.exception() is None:
+                    result = primary.result()
+                    if clean_transcript(result.text) and not _is_repetitive_transcript(result.text):
+                        return result
+
+            # 보완은 최대 한 번만 요청한다. 바깥 마감이 주 인식까지 취소하기 전에 확정 판단 시간을 남긴다.
+            remaining = deadline - loop.time() - min(0.1, budget / 5)
+            candidate = await self._supplement(pcm, remaining)
+            if not candidate or not _preserves_transcript_coverage("", candidate.text):
+                return await primary
+
+            # 이미 진행 중인 주 인식에 짧은 대조 시간을 준다. 임시 원문은 부정·분량 손실을 막는 용도로만 쓴다.
+            wait = started + min(1.5, budget / 2) - loop.time()
+            if wait > 0 and not primary.done():
+                await asyncio.wait({primary}, timeout=wait)
+            failure = primary.exception() if primary.done() else None
+            timed_out = isinstance(failure, TimeoutError) or (
+                isinstance(failure, VoicePipelineException) and failure.code == VoiceErrorCode.STT_TIMEOUT
+            )
+            if not primary.done() or timed_out:
+                preview = self._preview_jobs.get(job.identity.key)
+                if not preview or _preserves_transcript_coverage(preview.latest_source, candidate.text):
+                    return candidate
+
+            # 두 확정 결과가 있으면 기존 원문의 의미와 분량을 지킨다.
+            original = await primary
+            return candidate if _preserves_transcript_coverage(original.text, candidate.text) else original
+        finally:
+            if not primary.done():
+                primary.cancel()
+            await asyncio.gather(primary, return_exceptions=True)
+
+    # 세션에 배정된 공급자만 호출한다. 일반 실시간과 무료 모드에는 파일 보완을 추가하지 않는다.
     async def _transcribe_selected_mode(self, job: _FinalizationJob, pcm: bytes) -> VoiceSttResult:
-        limit = settings.AI_VOICE_STT_FINAL_TIMEOUT_SECONDS
-        deadline = min(job.deadline, asyncio.get_running_loop().time() + limit)
-        enhanced = self._supplemental_stt_provider is not None
-        needs_audio_check = job.utterance.forced_split or 0 < job.utterance.rms < 0.025
-        candidate = None
-        if enhanced and needs_audio_check:
-            # 두 작업은 같은 발화에 귀속한다. 중단된 세션에 보완 작업을 남기지 않는다.
-            supplement = asyncio.create_task(self._supplement(pcm, limit))
-            try:
-                original = await self._primary_transcript(job, pcm)
-                candidate = await supplement
-            finally:
-                if not supplement.done():
-                    supplement.cancel()
-                    await asyncio.gather(supplement, return_exceptions=True)
+        if self._supplemental_stt_provider is not None:
+            original = await self._enhanced_transcript(job, pcm)
         else:
             original = await self._primary_transcript(job, pcm)
-            if enhanced and (
-                not clean_transcript(original.text) or _is_repetitive_transcript(original.text)
-            ):
-                remaining = deadline - asyncio.get_running_loop().time() - 0.1
-                candidate = await self._supplement(pcm, remaining)
-
-        # 원문 전체의 분량과 부정 표현을 보존할 때만 보완 결과를 채택한다.
-        if candidate and _preserves_transcript_coverage(original.text, candidate.text):
-            original = candidate
 
         # 수동 선택은 감지 결과를 강제하지 않는다. 실시간 모델이 제공하지 않는 언어 근거만 독립적으로 확인한다.
         if (

@@ -25,6 +25,41 @@ from tests.test_voice_stt_prefetch import finish
 from tests.test_voice_translation import FakeTranslationProvider, pcm_frame, stream_open_payload
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("closed", [False, True])
+async def test_live_waits_for_completion_or_retries_a_closed_stream(closed: bool) -> None:
+    """진행 중인 연결은 확정 기한까지 유지하고, 끝난 연결만 같은 공급자로 재인식한다."""
+    from types import SimpleNamespace
+
+    from app.core.config import settings
+
+    # 준비. 기존의 절반 시간 제한에서만 완료 직전의 원문을 놓치는 연결을 모사한다.
+    async def final_source(timeout: float) -> str:
+        """실제 대기 없이 확정 결과에 필요한 시간과 요청 기한을 대조한다."""
+        if closed or timeout < settings.AI_VOICE_STT_FINAL_TIMEOUT_SECONDS * 0.75:
+            return ""
+        return "Do not send it."
+
+    stt = AsyncMock(ready=True, model_version="live")
+    stt.transcribe_pcm.return_value = VoiceSttResult("Retry.", "en", None, None, "test", "live")
+    context = VoiceChannelStreamContext(
+        VoiceStreamOpen.model_validate(stream_open_payload(processingMode="LIVE")),
+        stt_provider=stt,
+        speech_evidence_guard=PassThroughSpeechEvidenceGuard(),
+        translation_service=VoiceTranslationService(FakeTranslationProvider()),
+    )
+    preview = SimpleNamespace(final_source=final_source, cancel=lambda: None)
+    context._preview_jobs["one"] = preview
+
+    # 실행
+    job = SimpleNamespace(identity=SimpleNamespace(key="one"))
+    result = await context._primary_transcript(job, PCM)
+
+    # 검증. 늦게 완료된 부정문을 보존하고 반복 전송하지 않는다.
+    assert result.text == ("Retry." if closed else "Do not send it.")
+    assert stt.transcribe_pcm.await_count == int(closed)
+
+
 def detector(*, phrases: bool = True) -> VoiceActivityDetector:
     """쉼 처리 이외의 발화 설정은 같게 둔다."""
     return VoiceActivityDetector(
@@ -278,5 +313,112 @@ async def test_quiet_supplement_runs_once_and_keeps_the_original_on_conflict(fai
         stt.transcribe_pcm.assert_awaited_once()
         check.transcribe_pcm.assert_awaited_once()
         assert [e.source_text for e in events if e.type == "VOICE_PIPELINE_COMPLETED"] == [original]
+    finally:
+        await context.abort()
+
+
+# 저음량 한 구간의 주 인식과 보완 인식을 각각 추적할 수 있게 실제 스트림을 구성한다.
+def _quiet_enhanced_context(
+    primary: AsyncMock, supplement: AsyncMock, translation: FakeTranslationProvider
+) -> VoiceChannelStreamContext:
+    return VoiceChannelStreamContext(
+        VoiceStreamOpen.model_validate(stream_open_payload(processingMode="LIVE_ENHANCED")),
+        stt_provider=primary,
+        supplemental_stt_provider=supplement,
+        speech_evidence_guard=PassThroughSpeechEvidenceGuard(),
+        translation_service=VoiceTranslationService(translation),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stalled", [False, True], ids=["provider-timeout", "no-response"])
+async def test_quiet_supplement_survives_primary_timeout(
+    monkeypatch: pytest.MonkeyPatch, stalled: bool
+) -> None:
+    """주 인식이 제한 시간을 넘겨도 이미 끝난 보완 원문은 한 번만 확정한다."""
+    # 준비: 보완 인식 완료 직후의 공급자 오류와 응답이 아예 없는 경우를 각각 재현한다.
+    monkeypatch.setattr("app.core.config.settings.AI_VOICE_STT_FINAL_TIMEOUT_SECONDS", 0.25)
+    completed = asyncio.Event()
+    cancelled = asyncio.Event()
+    sentence = "Do not send the report."
+
+    async def recognize(pcm: bytes, **kwargs) -> VoiceSttResult:
+        """보완 원문이 준비될 때까지 기다리고, 응답 없는 요청의 취소 여부를 기록한다."""
+        await completed.wait()
+        if stalled:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+        raise TimeoutError
+
+    async def recover(pcm: bytes, **kwargs) -> VoiceSttResult:
+        """부정문 전체를 인식한 후에만 주 인식의 오류를 허용한다."""
+        completed.set()
+        return VoiceSttResult(sentence, "en", 0.99, None, "fake", "file")
+
+    primary = AsyncMock(ready=True, model_version="live", supports_stt_prefetch=True)
+    primary.transcribe_pcm.side_effect = recognize
+    supplement = AsyncMock(ready=True, model_version="file")
+    supplement.transcribe_pcm.side_effect = recover
+    translation = FakeTranslationProvider()
+    context = _quiet_enhanced_context(primary, supplement, translation)
+    await context.start()
+    try:
+        # 실행: 작은 음성 한 구간을 닫고 대기 중인 확정 이벤트까지 읽는다.
+        for value in [600] * 5 + [0] * 6:
+            await context.feed_audio(pcm_frame(value))
+        events = await finish(context)
+
+        # 검증: 같은 음성을 다시 인식하거나 실패로 처리하지 않고 부정문을 한 번 번역한다.
+        assert cancelled.is_set() is stalled
+        primary.transcribe_pcm.assert_awaited_once()
+        supplement.transcribe_pcm.assert_awaited_once()
+        assert translation.calls == 1
+        assert not any(e.type == "VOICE_PIPELINE_FAILED" for e in events)
+        assert [e.source_text for e in events if e.type == "VOICE_PIPELINE_COMPLETED"] == [sentence]
+    finally:
+        await context.abort()
+
+
+@pytest.mark.asyncio
+async def test_quiet_enhanced_abort_cancels_both_recognizers() -> None:
+    """세션을 중단하면 두 공급자의 인식도 취소하고 후속 번역을 시작하지 않는다."""
+    # 준비: 실제로 두 요청이 대기 상태에 들어간 후에만 세션을 중단한다.
+    started: asyncio.Queue[bool] = asyncio.Queue()
+    cancelled: asyncio.Queue[bool] = asyncio.Queue()
+
+    async def hold(pcm: bytes, **kwargs) -> VoiceSttResult:
+        """각 공급자의 진입과 취소를 순서에 의존하지 않고 관찰한다."""
+        started.put_nowait(True)
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.put_nowait(True)
+            raise
+        raise AssertionError("취소되지 않은 인식이 반환되었습니다.")
+
+    primary = AsyncMock(ready=True, model_version="live", supports_stt_prefetch=True)
+    supplement = AsyncMock(ready=True, model_version="file")
+    primary.transcribe_pcm.side_effect = supplement.transcribe_pcm.side_effect = hold
+    translation = FakeTranslationProvider()
+    context = _quiet_enhanced_context(primary, supplement, translation)
+    await context.start()
+    try:
+        # 실행: 종료 요청과 달리 강제 중단은 인식 결과를 기다리지 않는다.
+        for value in [600] * 5 + [0] * 6:
+            await context.feed_audio(pcm_frame(value))
+        async with asyncio.timeout(1):
+            await started.get()
+            await started.get()
+            await context.abort()
+            await cancelled.get()
+            await cancelled.get()
+
+        # 검증: 각 요청을 한 번씩 취소한 뒤 재시도나 번역은 발생하지 않는다.
+        primary.transcribe_pcm.assert_awaited_once()
+        supplement.transcribe_pcm.assert_awaited_once()
+        assert translation.calls == 0
     finally:
         await context.abort()

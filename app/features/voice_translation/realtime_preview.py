@@ -330,7 +330,12 @@ class VoicePreviewJob:
         self._active = False
         self.task.cancel()
 
-    # 허용된 시간 동안 확정 원문만 기다린다. 미리보기 실패와 시간 초과는 별도 인식으로 넘긴다.
+    @property
+    def latest_source(self) -> str:
+        """보완 결과의 누락을 확인하는 근거로만 쓴다. 미완성 원문을 확정할 수 없다."""
+        return self._latest.source_text
+
+    # 확정 원문만 반환한다. 외부의 발화 마감과 세션 취소는 호출자에게 전파한다.
     async def final_source(self, timeout: float) -> str:
         try:
             return await asyncio.wait_for(asyncio.shield(self._final_source), timeout)
@@ -453,6 +458,9 @@ class VoicePreviewJob:
         try:
             await self._provider.transcribe_stream(self._audio(), receive=self._receive)
         finally:
+            # 공급자가 완료 이벤트 없이 끝났다면 늦은 임시 번역을 기다리지 않고 재인식을 허용한다.
+            if not self._final_source.done():
+                self._final_source.set_result("")
             self._stream_finished = True
             self._source_changed.set()
 
