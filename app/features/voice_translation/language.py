@@ -18,6 +18,13 @@ class VoiceLanguageObservation:
     locked_language: str | None
 
 
+def utterance_target(
+    default: str, meeting_languages: tuple[str, ...] | None, detected: str | None
+) -> str:
+    """자동 회의에서 기본 언어로 말한 경우만 두 번째 언어로 번역한다. 불명확하면 기본값을 쓴다."""
+    return meeting_languages[1] if meeting_languages and detected == default else default
+
+
 class LanguageStateManager:
     """Maintains one representative input language per channel connection."""
 
@@ -198,6 +205,7 @@ def _normalize_supported_observation(language: str | None) -> str | None:
 def normalize_voice_language(language: str | None) -> str | None:
     if not language:
         return None
+
     normalized = language.strip().lower().split("-")[0]
     if normalized == "und" or normalized not in SUPPORTED_VOICE_LANGUAGES:
         return None
@@ -208,6 +216,7 @@ def normalize_voice_language(language: str | None) -> str | None:
 def normalize_confidence(confidence: float | None) -> float | None:
     if confidence is None:
         return None
+
     try:
         value = float(confidence)
     except (TypeError, ValueError):

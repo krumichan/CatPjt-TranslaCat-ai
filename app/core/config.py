@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     # 소설은 항상 제공하며 전용 수신 자격증명을 LL/CHAT과 분리한다.
     NOVEL_AUTH_ENVIRONMENT: str = ""
     NOVEL_SERVER_API_KEY: SecretStr = Field(default_factory=lambda: SecretStr(""), repr=False)
+    NOVEL_FISH_API_KEY: SecretStr = Field(default_factory=lambda: SecretStr(""), repr=False)
+    NOVEL_FISH_AUDIO_01_REFERENCE_ID: SecretStr = Field(default_factory=lambda: SecretStr(""), repr=False)
+    NOVEL_FISH_AUDIO_02_REFERENCE_ID: SecretStr = Field(default_factory=lambda: SecretStr(""), repr=False)
     NOVEL_MODEL_PROFILE_MAX_CONCURRENCY: int = Field(default=2, ge=1, le=10)
     NOVEL_MODEL_PROFILE_MAX_QUEUE: int = Field(default=64, ge=0, le=256)
 
@@ -146,7 +149,7 @@ class Settings(BaseSettings):
     AI_VOICE_LOCAL_TRANSLATION_ENABLED: bool = False
     # 실시간 임시 번역은 별도 품질/비용 검증 후 명시 활성화한다.
     AI_VOICE_REALTIME_PREVIEW_ENABLED: bool = False
-    AI_VOICE_REALTIME_PREVIEW_MIN_AUDIO_MS: int = Field(default=1800, ge=1200, le=4000)
+    AI_VOICE_REALTIME_PREVIEW_MIN_AUDIO_MS: int = Field(default=1200, ge=1200, le=4000)
     AI_VOICE_REALTIME_PREVIEW_MAX_CONCURRENCY: int = Field(default=4, ge=1, le=8)
     AI_VOICE_STT_MODEL_NAME: str = "base"
     AI_VOICE_STT_MODEL_REVISION: str | None = None
