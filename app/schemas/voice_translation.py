@@ -105,6 +105,7 @@ class VoiceStreamOpen(VoiceCamelCaseModel):
     manual_source_language: str | None = Field(default=None, min_length=2, max_length=3)
     last_locked_language: str | None = Field(default=None, min_length=2, max_length=3)
     target_language: str = Field(..., min_length=2, max_length=3)
+    meeting_languages: tuple[str, ...] | None = Field(default=None, min_length=2, max_length=6)
     audio_format: VoiceAudioFormat
     policy: VoiceStreamPolicy = Field(default_factory=VoiceStreamPolicy)
 
@@ -119,6 +120,16 @@ class VoiceStreamOpen(VoiceCamelCaseModel):
                 raise ValueError("manualSourceLanguage must be one of ko, ja, en in MANUAL mode")
         elif self.manual_source_language is not None:
             raise ValueError("manualSourceLanguage is only allowed in MANUAL mode")
+
+        # 회의 언어의 순서는 기본 번역 방향과 역방향을 결정한다. 수동 입력과 함께 쓰지 않는다.
+        languages = self.meeting_languages
+        if languages is not None:
+            if self.source_language_mode != VoiceSourceLanguageMode.AUTO:
+                raise ValueError("meetingLanguages is only allowed in AUTO mode")
+            if languages[0] != self.target_language:
+                raise ValueError("meetingLanguages must start with targetLanguage")
+            if len(set(languages)) != len(languages) or not SUPPORTED_VOICE_LANGUAGES.issuperset(languages):
+                raise ValueError("meetingLanguages must use distinct supported languages")
 
         # 복원하려는 잠금 언어는 수동 선택과 역할이 다르므로 별도로 검증한다.
         if (
@@ -240,6 +251,8 @@ class VoiceFinalEventBase(VoiceUtteranceEventBase):
 
 class VoiceTranscriptFinalEvent(VoiceFinalEventBase):
     type: Literal["TRANSCRIPT_FINAL"] = "TRANSCRIPT_FINAL"
+    # 구 이벤트와 호환하되 새 원문 확정에는 미리보기를 대조할 발화별 번역 언어를 보낸다.
+    target_language: str | None = Field(default=None, min_length=2, max_length=3)
 
 
 class VoicePipelineCompletedEvent(VoiceFinalEventBase):

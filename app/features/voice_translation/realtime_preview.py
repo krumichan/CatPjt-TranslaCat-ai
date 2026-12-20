@@ -14,9 +14,10 @@ from typing import Protocol
 from websockets.asyncio.client import connect
 
 from app.features.voice_translation.audio import VadPartial, normalize_voice_pcm
+from app.features.voice_translation.language import utterance_target
 from app.features.voice_translation.speech_detector import VoiceSpeechEvidenceGuard
 from app.features.voice_translation.stt import VoiceSttProvider, VoiceSttResult
-from app.features.voice_translation.transcript_quality import script_language
+from app.features.voice_translation.transcript_quality import meeting_script_language, script_language
 from app.features.voice_translation.translation import VoiceTranslationService
 from app.schemas.voice_translation import SUPPORTED_VOICE_LANGUAGES
 
@@ -274,6 +275,7 @@ class VoicePreviewJob:
         manual_language: str | None,
         emit: Callable[[VoicePreviewUpdate], Awaitable[None]],
         slots: asyncio.Semaphore,
+        meeting_languages: tuple[str, ...] | None = None,
     ) -> None:
         self._initial = initial
         self._provider = provider
@@ -281,6 +283,7 @@ class VoicePreviewJob:
         self._translation_service = translation_service
         self._speech_guard = speech_guard
         self._target = target_language
+        self._meeting_languages = meeting_languages
         self._manual = manual_language
         self._emit = emit
         self._slots = slots
@@ -294,11 +297,13 @@ class VoicePreviewJob:
         self._revision = 0
         self._last_emitted: tuple[str, str | None] | None = None
         self._ended_at = initial.ended_at_offset_ms
+        self._source_ended_at = self._ended_at
         self._publish_lock = asyncio.Lock()
         self._source_changed = asyncio.Event()
         self._stream_finished = False
         self._final_source: asyncio.Future[str] = asyncio.get_running_loop().create_future()
         self._translated_source = ""
+        self._translated_target: str | None = None
         self._translated_text: str | None = None
         self._gain = 1.0
         self._dc = 0.0
@@ -453,44 +458,64 @@ class VoicePreviewJob:
 
     # 누적 인식 스냅샷을 교체하고 번역과 게시를 깨운다. 실제 화면 반영은 현재 발화와 언어 조건을 확인한 뒤에 한다.
     async def _receive(self, snapshot: VoicePreviewSnapshot) -> None:
+        # 번역만 늦게 도착해도 기존 마침표가 새 PCM의 문장 끝으로 이동하지 않게 한다.
+        if self._latest.source_text != snapshot.source_text:
+            self._source_ended_at = self._ended_at
         self._latest = snapshot
         if snapshot.finalized and not self._final_source.done():
             self._final_source.set_result(snapshot.source_text)
         self._source_changed.set()
         await self._publish()
 
+    # 자동 감지는 발화가 늘면서 방향이 바뀔 수 있으므로 번역 요청과 게시 시점에 같은 기준으로 판단한다.
+    def _direction(self, source: str) -> tuple[str | None, str]:
+        detected = (
+            meeting_script_language(source, self._meeting_languages)
+            if self._language == "auto"
+            else self._language
+        )
+        return detected, utterance_target(self._target, self._meeting_languages, detected)
+
     # 언어가 확인된 원문의 안정된 범위를 최대 두 번 번역한다. 최신 인식과 동일한 앞부분에만 결과를 붙인다.
     async def _translate(self) -> None:
         calls = 0
-        last_source = ""
+        last_request: tuple[str, str] | None = None
         last_called_at = 0.0
         while self._active and calls < 2:
             await self._source_changed.wait()
             self._source_changed.clear()
-            # 조각마다 API를 호출하지 않고 문장/구 단위로 합쳐 두 번까지만 번역한다.
-            await asyncio.sleep(0.3)
+            # 완성된 구절은 즉시 번역하고, 단어 조각이 이어질 때만 짧게 합친다.
+            if not self._stream_finished and not self._latest.source_text.endswith(
+                ("。", "！", "？", ".", "!", "?", "、", ",", ";", "；")
+            ):
+                await asyncio.sleep(0.1)
+
+            # 최종 원문은 별도 확정 번역으로 넘어가므로 같은 시점에 미리보기를 요청하지 않는다.
+            if self._latest.finalized:
+                return
             # 두 번의 예산을 초반에 모두 쓰지 않고 뒤쪽 내용에도 번역 기회를 남긴다.
             # 종료 신호에서는 간격을 기다리지 않고 마지막 원문으로 갱신한다.
             if calls and not self._stream_finished and time.perf_counter() - last_called_at < 3:
                 continue
 
             source = _translation_prefix(self._latest.source_text, final=self._stream_finished)
-            if self._language is None or not source or source == last_source:
+            _, target = self._direction(self._latest.source_text)
+            if self._language is None or not source or (source, target) == last_request:
                 if self._stream_finished and self._language is not None:
                     return
                 continue
-            if self._language == self._target:
+            if self._language == target:
                 return
 
             # 실제 외부 요청 직전에 호출 횟수와 시작 시각을 기록한다. 요청이 실패해도 이미 사용한 호출은 복구하지 않는다.
             calls += 1
-            last_source = source
+            last_request = (source, target)
             last_called_at = time.perf_counter()
             try:
                 result = await self._translation_service.translate(
                     source_text=source,
                     source_language=self._language,
-                    target_language=self._target,
+                    target_language=target,
                 )
             except Exception:
                 if self._stream_finished and self._latest.source_text == source:
@@ -499,6 +524,7 @@ class VoicePreviewJob:
             # 앞부분이 바뀐 인식 결과에는 이전 번역을 붙이지 않는다.
             if self._latest.source_text.startswith(source):
                 self._translated_source = source
+                self._translated_target = target
                 self._translated_text = result.translated_text
                 await self._publish()
             # 이전 prefix를 번역하는 동안 live final이 교정/확장됐으면 남은 한 번을 사용한다.
@@ -513,11 +539,12 @@ class VoicePreviewJob:
 
             # 음성의 판정 언어를 먼저 확인한 상태에서 현재 원문과 일치하는 번역만 사용한다.
             source = self._latest.source_text
+            detected, target = self._direction(source)
             translated = (
                 source
-                if self._language == self._target
+                if self._language == target
                 else self._translated_text
-                if source.startswith(self._translated_source)
+                if self._translated_target == target and source.startswith(self._translated_source)
                 else None
             )
             if (source, translated) == self._last_emitted:
@@ -535,9 +562,9 @@ class VoicePreviewJob:
                     revision=self._revision,
                     source_text=source,
                     translated_text=translated,
-                detected_language=script_language(source) if self._language == "auto" else self._language,
+                    detected_language=detected,
                     started_at_offset_ms=self._initial.started_at_offset_ms,
-                    ended_at_offset_ms=self._ended_at,
+                    ended_at_offset_ms=self._source_ended_at,
                 )
             )
 
