@@ -1,6 +1,6 @@
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -38,7 +38,7 @@ async def test_real_provider_adapter_resolves_generation_and_review_before_sdk_r
     )
     create = AsyncMock(side_effect=[sdk_response, sdk_response])
     sdk = SimpleNamespace(responses=SimpleNamespace(create=create))
-    sdk.with_options = lambda **_options: sdk
+    sdk.with_options = Mock(return_value=sdk)
     provider = OpenAIService()
     provider._client = sdk
 
@@ -49,6 +49,7 @@ async def test_real_provider_adapter_resolves_generation_and_review_before_sdk_r
 
     # 검증: 검토 작업 등록이 빠지면 두 번째 SDK 요청 전에 HTTP400으로 이 검사가 실패한다.
     assert create.await_count == 2
+    assert [item.kwargs for item in sdk.with_options.call_args_list] == [{"timeout": 150.0}] * 2
     first, second = [call.kwargs for call in create.call_args_list]
     assert first["instructions"] == SPENDING_ANALYSIS_PROMPT
     assert second["instructions"] == SPENDING_REVIEW_PROMPT

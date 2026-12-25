@@ -5,11 +5,15 @@ from typing import Protocol
 
 from pydantic import SecretStr
 
-NOVEL_OPERATIONS = frozenset(
+NOVEL_PROFILE_OPERATIONS = frozenset(
     {
-        ("POST", "/internal/v1/model/execute"),
         ("POST", "/internal/v1/model/execute-profile"),
         ("POST", "/internal/v1/model/execute-profile-stream"),
+    }
+)
+NOVEL_OPERATIONS = NOVEL_PROFILE_OPERATIONS | frozenset(
+    {
+        ("POST", "/internal/v1/model/execute"),
         ("POST", "/internal/v1/speech/synthesize"),
     }
 )
@@ -22,8 +26,11 @@ class NovelAuthSettings(Protocol):
     CHAT_SERVER_API_KEY: SecretStr
 
 
+# 활성 배포의 전용 키와 인증 환경을 검사한다. 이전 인증 플래그는 무시한다.
 def validate_novel_auth_configuration(settings: NovelAuthSettings) -> None:
-    # 소설 전용 인증은 항상 검증한다. 서비스 비활성 설정으로 필수 키 검사를 건너뛰지 않는다.
+    if getattr(settings, "AI_NOVEL_ENABLED", True) is False:
+        return
+
     if settings.NOVEL_AUTH_ENVIRONMENT not in {"Development", "Production"}:
         raise ValueError("NOVEL_AUTH_ENVIRONMENT must be Development or Production")
     key = settings.NOVEL_SERVER_API_KEY.get_secret_value()
@@ -45,6 +52,7 @@ def validate_novel_auth_configuration(settings: NovelAuthSettings) -> None:
         raise ValueError("NOVEL_SERVER_API_KEY must not be a production placeholder")
 
 
+# 소설 키의 허용 경로를 검사한다. None인 경우에만 다른 인증 정책에 위임한다.
 def authorize_novel_api_key(
     settings: NovelAuthSettings, method: str, path: str, provided: str | None
 ) -> bool | None:
@@ -53,7 +61,19 @@ def authorize_novel_api_key(
         validate_novel_auth_configuration(settings)
     except ValueError:
         return False
+
+    # 비활성 기능의 전용 키와 경로는 공통 키 판정으로 넘기지 않는다.
     key = settings.NOVEL_SERVER_API_KEY.get_secret_value()
-    if provided and secrets.compare_digest(provided.encode(), key.encode()):
+    matches = bool(key and provided and secrets.compare_digest(provided.encode(), key.encode()))
+    if getattr(settings, "AI_NOVEL_ENABLED", True) is False:
+        if matches or (method, path) in NOVEL_PROFILE_OPERATIONS:
+            return False
+        return None
+
+    if matches:
+        if path.startswith("/internal/v1/model/") and not getattr(
+            settings, "AI_MODEL_EXECUTION_ENABLED", True
+        ):
+            return False
         return (method, path) in NOVEL_OPERATIONS
     return None

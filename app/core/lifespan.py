@@ -38,10 +38,13 @@ async def lifespan(app: FastAPI):
         if settings.AI_VOICE_STT_PROVIDER == "faster-whisper" or settings.AI_VOICE_LOCAL_TRANSLATION_ENABLED:
             await get_speech_runtime().warm_up()
 
-    if settings.OCR_WARM_UP and not settings.RECEIPT_VISION_DISABLE_OCR_WARMUP:
+    if settings.OCR_WARM_UP and (
+        not settings.AI_ACCOUNT_BOOK_ENABLED or not settings.RECEIPT_VISION_DISABLE_OCR_WARMUP
+    ):
         await get_ocr_service().warm_up()
 
-    prepare_spending_analysis_provider()
+    if settings.AI_ACCOUNT_BOOK_ENABLED:
+        prepare_spending_analysis_provider()
 
     try:
         yield
