@@ -14,8 +14,11 @@ class TranslationService:
         batch_size: int = 20,
         concurrency: int = 20,
     ) -> None:
+        if batch_size < 1 or concurrency < 1:
+            raise ValueError("batch_size and concurrency must be positive")
         self.provider = provider
         self.batch_size = batch_size
+        self._concurrency = concurrency
         self.semaphore = asyncio.Semaphore(concurrency)
 
     async def translate_single(self, text: str, type_name: str) -> str:
@@ -29,13 +32,31 @@ class TranslationService:
         if not texts:
             return []
 
-        # 최초 조각만 호출한다. 거절·잘못된 출력에 대한 분할/보정 호출은 만들지 않는다.
+        # 한 요청에서는 슬롯 수까지만 작업을 만들고 조각은 작업자가 빌 때 꺼낸다.
+        count = (len(texts) + self.batch_size - 1) // self.batch_size
+        chunks = enumerate(chunk_list(texts, self.batch_size))
+        results: list[list[str]] = [[] for _ in range(count)]
+        failed = False
+
+        # 같은 이벤트 루프에서 다음 조각의 번호와 내용을 한 번에 꺼내 완료 순서와 무관하게 배치한다.
+        async def translate_pending() -> None:
+            nonlocal failed
+            try:
+                for index, chunk in chunks:
+                    if failed:
+                        return
+                    results[index] = await self._translate_chunk(type_name, chunk)
+            except BaseException:
+                failed = True
+                raise
+
+        # 실패한 작업의 예외를 그대로 전달하고 먼저 시작한 다른 작업도 반드시 회수한다.
         tasks = [
-            asyncio.create_task(self._translate_chunk(type_name, chunk))
-            for chunk in chunk_list(texts, self.batch_size)
+            asyncio.create_task(translate_pending())
+            for _ in range(min(count, self._concurrency))
         ]
         try:
-            results = await asyncio.gather(*tasks)
+            await asyncio.gather(*tasks)
         except BaseException:
             # 한 조각이 실패하면 대기 중인 호출을 취소하고 부분 성공을 반환하지 않는다.
             for task in tasks:

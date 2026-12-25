@@ -4,14 +4,16 @@ import logging
 import os
 import tempfile
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
-from typing import Any
+from time import perf_counter
+from typing import Any, Callable
 
-from anyio.to_thread import run_sync
 from fastapi import HTTPException, UploadFile
 from PIL import Image, ImageOps
 
 from app.core.config import settings
+from app.services.ocr_scheduler import OcrScheduler, finish_ocr_thread
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +48,22 @@ class OCRService:
         self._ocr_cache: dict[tuple[str, str], Any] = {}
         self._create_lock = asyncio.Lock()
         self._predict_lock = asyncio.Lock()
+        self._scheduler = OcrScheduler(settings.OCR_MAX_PENDING)
+
+    # 단일 모델의 예측 잠금을 유지한다. 모델 준비와 순번 대기를 제외하고 실제 실행 시간만 잰다.
+    async def _predict(
+        self, operation: Callable[[], OCRDocument], *, realtime: bool
+    ) -> OCRDocument:
+        async with self._predict_lock:
+            started = perf_counter()
+            try:
+                return await finish_ocr_thread(operation)
+            finally:
+                logger.info(
+                    "OCR lane=%s predict_ms=%.1f",
+                    "camera" if realtime else "document",
+                    (perf_counter() - started) * 1000,
+                )
 
     async def warm_up(self) -> None:
         await self._get_ocr(settings.OCR_LANGUAGE)
@@ -64,7 +82,7 @@ class OCRService:
         ocr_language: str | None = None,
     ) -> OCRDocument:
         self._validate_file(file)
-        contents = await file.read()
+        contents = await file.read(settings.OCR_MAX_FILE_SIZE + 1)
 
         if len(contents) > settings.OCR_MAX_FILE_SIZE:
             raise HTTPException(
@@ -74,25 +92,19 @@ class OCRService:
 
         # 원래 파일과 한도를 검사한 뒤에만 OCR에 전달할 임시 파일을 만든다.
         suffix = Path(file.filename or "").suffix.lower()
-        temp_file_path = self._write_temp_file(contents, suffix)
-
-        try:
+        async with self._scheduler.slot(realtime=False):
             language = (ocr_language or settings.OCR_LANGUAGE).strip()
             ocr = await self._get_ocr(language)
 
-            # 모델을 준비한 뒤 예측 잠금을 얻어 요청이 결과를 기다리는 동안 다른 예측의 진입을 막는다.
-            async with self._predict_lock:
-                return await asyncio.to_thread(
-                    self._extract_document_from_path,
-                    ocr,
-                    temp_file_path,
-                )
-        # 예측 또는 대기에서 오류가 나도 임시 파일을 정리한다. 먼저 삭제된 경우는 정상 정리로 취급한다.
-        finally:
+            # 순번을 받은 뒤에만 임시 파일을 만들고 작업 스레드가 끝난 뒤 삭제한다.
+            temp_file_path = self._write_temp_file(contents, suffix)
             try:
-                os.remove(temp_file_path)
-            except FileNotFoundError:
-                pass
+                return await self._predict(
+                    partial(self._extract_document_from_path, ocr, temp_file_path),
+                    realtime=False,
+                )
+            finally:
+                Path(temp_file_path).unlink(missing_ok=True)
 
     async def extract_document_from_image(
         self,
@@ -100,13 +112,14 @@ class OCRService:
         *,
         ocr_language: str,
         ocr_version: str,
+        realtime: bool = False,
     ) -> OCRDocument:
-        """正規化済み画像のピクセル座標を維持し、指定した OCR モデルで認識する。"""
-        ocr = await self._get_ocr(ocr_language, ocr_version=ocr_version)
-
-        # 共有モデルを並行して呼ばず、認識中は画像を呼び出し元へ戻さない。
-        async with self._predict_lock:
-            return await run_sync(self._extract_document_from_image, ocr, image)
+        """정규화한 이미지 좌표를 유지한다. 카메라와 문서 타일 각각 한 장씩 배정한다."""
+        async with self._scheduler.slot(realtime=realtime):
+            ocr = await self._get_ocr(ocr_language, ocr_version=ocr_version)
+            return await self._predict(
+                partial(self._extract_document_from_image, ocr, image), realtime=realtime
+            )
 
     # OCR が終了するまで一時ファイルを保持し、再縮小・損失圧縮を避ける。
     def _extract_document_from_image(self, ocr: Any, image: Image.Image) -> OCRDocument:
@@ -210,10 +223,8 @@ class OCRService:
         # 생성 잠금을 기다리는 사이 다른 요청이 넣은 모델을 재사용하도록 캐시를 다시 확인한다.
         async with self._create_lock:
             if cache_key not in self._ocr_cache:
-                self._ocr_cache[cache_key] = await asyncio.to_thread(
-                    self._create_ocr,
-                    language,
-                    version,
+                self._ocr_cache[cache_key] = await finish_ocr_thread(
+                    partial(self._create_ocr, language, version)
                 )
 
         return self._ocr_cache[cache_key]
