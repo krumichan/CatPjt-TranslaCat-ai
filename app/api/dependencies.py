@@ -1,11 +1,11 @@
+from typing import TYPE_CHECKING
+
 from app.ai.provider_factory import (
     create_speech_synthesis_provider,
     create_text_generation_provider,
 )
 from app.ai.providers.openai.client import OpenAIService
 from app.core.config import settings
-from app.features.receipt.service import ReceiptAnalysisService
-from app.features.spending_analysis.service import SpendingAnalysisService
 from app.features.speech_to_text import FasterWhisperRuntime
 from app.features.speech_to_text.runtime_policy import speaking_runtime
 from app.features.translation.service import TranslationService
@@ -25,7 +25,6 @@ from app.services.stt_service import STTService
 
 _ai_provider = create_text_generation_provider()
 _model_execution_provider = OpenAIService()
-_spending_analysis_service = SpendingAnalysisService(provider=_model_execution_provider)
 _speech_provider = create_speech_synthesis_provider()
 
 
@@ -42,10 +41,19 @@ _translation_service = TranslationService(
     provider=_ai_provider,
 )
 
-_receipt_analysis_service = ReceiptAnalysisService(
-    ocr_service=_ocr_service,
-    ai_provider=_ai_provider,
-)
+# 비활성 배포에서는 가계부 서비스와 프롬프트를 불러오지 않는다.
+if TYPE_CHECKING or settings.AI_ACCOUNT_BOOK_ENABLED:
+    from app.features.receipt.service import ReceiptAnalysisService
+    from app.features.spending_analysis.service import SpendingAnalysisService
+
+_receipt_analysis_service = None
+_spending_analysis_service = None
+if settings.AI_ACCOUNT_BOOK_ENABLED:
+    _receipt_analysis_service = ReceiptAnalysisService(
+        ocr_service=_ocr_service,
+        ai_provider=_ai_provider,
+    )
+    _spending_analysis_service = SpendingAnalysisService(provider=_model_execution_provider)
 
 # 외부 음성 인식은 명시적 설정일 때만 선택하며 로컬 오류에 따라 자동 전환하지 않는다.
 _voice_stt_provider: VoiceSttProvider
@@ -158,11 +166,17 @@ def get_ocr_service() -> OCRService:
     return _ocr_service
 
 
-def get_receipt_analysis_service() -> ReceiptAnalysisService:
+def get_receipt_analysis_service() -> "ReceiptAnalysisService":
+    """가계부 활성 배포에서만 공유 영수증 분석기를 반환한다."""
+    if _receipt_analysis_service is None:
+        raise RuntimeError("Account book is disabled")
     return _receipt_analysis_service
 
 
-def get_spending_analysis_service() -> SpendingAnalysisService:
+def get_spending_analysis_service() -> "SpendingAnalysisService":
+    """가계부 활성 배포에서만 소비 분석기를 반환한다."""
+    if _spending_analysis_service is None:
+        raise RuntimeError("Account book is disabled")
     return _spending_analysis_service
 
 

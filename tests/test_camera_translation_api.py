@@ -113,6 +113,7 @@ def test_camera_ocr_preserves_reflected_exif_and_common_polygon(camera_client) -
     ocr.extract_document_from_image.assert_awaited_once()
     assert ocr.extract_document_from_image.call_args.args[0].size == (60, 40)
     assert ocr.extract_document_from_image.call_args.kwargs["ocr_language"] == "japan"
+    assert ocr.extract_document_from_image.call_args.kwargs["realtime"] is True
 
 
 # 텍스트 검출 없음과 위치 정보 없는 검출은 둘 다 영역 배열이 비어 있어도 각각 다른 상태를 나타내는지 확인한다.

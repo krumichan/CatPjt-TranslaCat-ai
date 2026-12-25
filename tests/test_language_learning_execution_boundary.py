@@ -37,3 +37,19 @@ def test_python_runtime_has_no_language_learning_business_sources_or_imports():
     # 검증: 모델 실행 경계 안에 프롬프트·판정·진행 업무의 역참조가 없어야 한다.
     assert not business_sources, business_sources
     assert not business_imports, business_imports
+    assert not (app_root / "schemas" / "language_learning.py").exists()
+
+
+def test_learning_business_settings_are_not_part_of_execution_configuration():
+    """폐기한 업무 설정과 현재 사용 중인 Speaking 인식 설정을 구분한다."""
+    from app.core.config import Settings
+
+    removed = (
+        "AI_LANGUAGE_LEARNING_", "AI_WRITING_", "AI_LISTENING_",
+        "AI_READING_DIFFICULTY_SHADOW_", "AI_VOCABULARY_DIFFICULTY_SHADOW_",
+    )
+    fields = Settings.model_fields
+
+    assert not any(field.startswith(removed) for field in fields)
+    assert "AI_SPEAKING_STT_MODEL_NAME" in fields
+    assert "AI_SPEAKING_STT_CPU_THREADS" in fields

@@ -56,7 +56,10 @@ async def recognize_crop(
                 _decode_crop, uploaded_bytes, expected_format
             )
             document = await ocr_service.extract_document_from_image(
-                image, ocr_language=paddle_language, ocr_version=settings.OCR_VERSION
+                image,
+                ocr_language=paddle_language,
+                ocr_version=settings.OCR_VERSION,
+                realtime=True,
             )
             if current_time() >= deadline.deadline:
                 raise TimeoutError

@@ -20,25 +20,37 @@ class AiTaskModelPolicy:
     reasoning_effort: str
     max_output_tokens: int
     verbosity: str = "low"
+    provider_timeout_seconds: float | None = None
 
 
 # Model selection is application policy, not deployment configuration.
 # Environment variables only map logical tiers to concrete OpenAI model IDs.
 _TASK_POLICIES: dict[str, AiTaskModelPolicy] = {
     # General translation / generation -> Luna.
-    "RANK": AiTaskModelPolicy(AiModelTier.LUNA, "none", 4096),
-    "NOVEL": AiTaskModelPolicy(AiModelTier.LUNA, "none", 4096),
-    "EPISODE": AiTaskModelPolicy(AiModelTier.LUNA, "none", 8192),
     "VOICE": AiTaskModelPolicy(AiModelTier.LUNA, "none", 2048),
     "VOICE_TRANSLATION": AiTaskModelPolicy(AiModelTier.LUNA, "none", 2048),
     "VOICE_TRANSLATION_TEXT": AiTaskModelPolicy(AiModelTier.LUNA, "none", 768),
     "VOICE_TRANSLATION_PREVIEW": AiTaskModelPolicy(AiModelTier.LUNA, "none", 768),
     "VOICE_MEETING_NOTES": AiTaskModelPolicy(AiModelTier.LUNA, "low", 8192, "medium"),
-    "RECEIPT_ANALYSIS": AiTaskModelPolicy(AiModelTier.LUNA, "none", 16384),
-    # 구매 역할·과거 맥락을 해석하는 가계부 분석만 강화한다. 다른 작업의 모델은 유지한다.
-    "ACCOUNT_BOOK_SPENDING_ANALYSIS": AiTaskModelPolicy(AiModelTier.SPENDING_COACH, "medium", 12288, "medium"),
-    "ACCOUNT_BOOK_SPENDING_REVIEW": AiTaskModelPolicy(AiModelTier.SPENDING_COACH, "medium", 12288, "medium"),
 }
+
+if settings.novel_translation_enabled:
+    _TASK_POLICIES.update({
+        "RANK": AiTaskModelPolicy(AiModelTier.LUNA, "none", 4096),
+        "NOVEL": AiTaskModelPolicy(AiModelTier.LUNA, "none", 4096),
+        "EPISODE": AiTaskModelPolicy(AiModelTier.LUNA, "none", 8192),
+    })
+
+if settings.AI_ACCOUNT_BOOK_ENABLED:
+    # 구매 역할·과거 맥락을 해석하는 가계부 분석만 강화한다. 다른 작업의 모델은 유지한다.
+    _spending_policy = AiTaskModelPolicy(
+        AiModelTier.SPENDING_COACH, "medium", 12288, "medium", provider_timeout_seconds=150.0
+    )
+    _TASK_POLICIES.update({
+        "RECEIPT_ANALYSIS": AiTaskModelPolicy(AiModelTier.LUNA, "none", 16384),
+        "ACCOUNT_BOOK_SPENDING_ANALYSIS": _spending_policy,
+        "ACCOUNT_BOOK_SPENDING_REVIEW": _spending_policy,
+    })
 
 # Unknown/new tasks fail quality-safe: use Mini until explicitly classified.
 _DEFAULT_POLICY = AiTaskModelPolicy(AiModelTier.MINI, "low", 8192)

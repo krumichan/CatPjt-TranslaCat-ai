@@ -28,7 +28,13 @@ class Settings(BaseSettings):
     CHAT_AUTH_ENVIRONMENT: str = ""
     CHAT_SERVER_API_KEY: SecretStr = Field(default_factory=lambda: SecretStr(""), repr=False)
 
-    # 소설은 항상 제공하며 전용 수신 자격증명을 LL/CHAT과 분리한다.
+    # 배포 단위별 등록 범위다. 기본값은 전용 키가 필수인 기존 통합 배포를 유지한다.
+    AI_NOVEL_ENABLED: bool = True
+    AI_NOVEL_TRANSLATION_ENABLED: bool = True
+    AI_ACCOUNT_BOOK_ENABLED: bool = True
+    AI_MODEL_EXECUTION_ENABLED: bool = True
+
+    # 소설 전용 키는 기능을 켠 배포에서만 검증한다.
     NOVEL_AUTH_ENVIRONMENT: str = ""
     NOVEL_SERVER_API_KEY: SecretStr = Field(default_factory=lambda: SecretStr(""), repr=False)
     NOVEL_FISH_API_KEY: SecretStr = Field(default_factory=lambda: SecretStr(""), repr=False)
@@ -66,47 +72,6 @@ class Settings(BaseSettings):
     OPENAI_SPEECH_VOICE: str = "marin"
     OPENAI_SPEECH_TIMEOUT_SECONDS: float = Field(default=60.0, gt=0, le=300)
 
-    # Language Learning / Adaptive Writing
-    AI_LANGUAGE_LEARNING_HARD_MAX_SENTENCE_COUNT: int = 100
-    AI_LANGUAGE_LEARNING_HARD_MAX_SELECTED_KEYWORDS: int = 20
-    AI_LANGUAGE_LEARNING_GENERATION_TIMEOUT_SECONDS: float = 30.0
-    AI_LANGUAGE_LEARNING_EVALUATION_TIMEOUT_SECONDS: float = 30.0
-    AI_LANGUAGE_LEARNING_GENERATION_MAX_RETRIES: int = 3
-    AI_LANGUAGE_LEARNING_EVALUATION_MAX_RETRIES: int = 1
-
-    # Reading difficulty is an awaited, observation-only sampled stage. It is
-    # disabled by default so ordinary Reading/Vocabulary behavior is unchanged.
-    AI_READING_DIFFICULTY_SHADOW_ENABLED: bool = False
-    AI_READING_DIFFICULTY_SHADOW_SAMPLE_PERCENT: float = Field(
-        default=0.0,
-        ge=0,
-        le=100,
-    )
-    AI_READING_DIFFICULTY_SHADOW_TIMEOUT_SECONDS: float = Field(
-        default=12.0,
-        gt=0,
-        le=60,
-    )
-
-    # Vocabulary difficulty uses a separate awaited, difficulty-only sampled stage.
-    # It is disabled by default and never participates in quality acceptance or retry.
-    AI_VOCABULARY_DIFFICULTY_SHADOW_ENABLED: bool = False
-    AI_VOCABULARY_DIFFICULTY_SHADOW_SAMPLE_PERCENT: float = Field(
-        default=0.0,
-        ge=0,
-        le=100,
-    )
-    AI_VOCABULARY_DIFFICULTY_SHADOW_TIMEOUT_SECONDS: float = Field(
-        default=12.0,
-        gt=0,
-        le=60,
-    )
-
-    # Writing generation is multi-stage. Keep the total budget below the EFFECTIVE
-    # BE/proxy timeout (the attached BE application.properties sets 300 seconds).
-    AI_WRITING_VERIFICATION_TIMEOUT_SECONDS: float = Field(default=30.0, gt=0, le=120)
-    AI_WRITING_GENERATION_TOTAL_TIMEOUT_SECONDS: float = Field(default=240.0, gt=0, le=900)
-
     # Language Learning / AI Speaking
     # Speaking owns this runtime; Voice/Listening retain their shared runtime.
     AI_SPEAKING_STT_MODEL_NAME: str = "small"
@@ -114,30 +79,6 @@ class Settings(BaseSettings):
     AI_SPEAKING_STT_DEVICE: str = "cpu"
     AI_SPEAKING_STT_COMPUTE_TYPE: str = "int8"
     AI_SPEAKING_STT_CPU_THREADS: int = Field(default=4, ge=1, le=64)
-
-    # Language Learning / AI Listening
-    AI_LISTENING_STT_MODEL_NAME: str = "tiny"
-    AI_LISTENING_STT_DEVICE: str = "cpu"
-    AI_LISTENING_STT_COMPUTE_TYPE: str = "int8"
-    AI_LISTENING_GENERATION_TIMEOUT_SECONDS: float = 30.0
-    AI_LISTENING_TTS_TIMEOUT_SECONDS: float = 30.0
-    AI_LISTENING_STT_TIMEOUT_SECONDS: float = 30.0
-    AI_LISTENING_EVALUATION_TIMEOUT_SECONDS: float = 60.0
-    AI_LISTENING_EXPLANATION_TIMEOUT_SECONDS: float = 30.0
-    AI_LISTENING_AUTOMATIC_RETRY_LIMIT: int = Field(default=2, ge=0, le=2)
-    AI_LISTENING_MANUAL_RETRY_LIMIT: int = Field(default=1, ge=0, le=1)
-    AI_LISTENING_MIN_VALID_AUDIO_SECONDS: float = Field(default=0.5, gt=0)
-    AI_LISTENING_MAX_REPEAT_AUDIO_SECONDS: float = Field(default=60.0, gt=0, le=60)
-    AI_LISTENING_MAX_AUDIO_FILE_BYTES: int = Field(
-        default=10 * 1024 * 1024,
-        ge=1024,
-    )
-    AI_LISTENING_EVALUATION_CONFIDENCE_THRESHOLD: float = Field(
-        default=0.70,
-        ge=0,
-        le=1,
-    )
-    AI_LISTENING_TTS_AUDIO_TTL_SECONDS: int = Field(default=3600, ge=1)
 
     # Voice Translation V2 / Internal Streaming Pipeline
     # 시작 시 예열만 제어한다. 요청 수락은 실제 provider 준비와 용량으로 판단한다.
@@ -224,6 +165,7 @@ class Settings(BaseSettings):
     # OCR remains available on demand, but receipt Vision startup must not load
     # Paddle models before an explicit OCR request.
     OCR_WARM_UP: bool = False
+    OCR_MAX_PENDING: int = Field(default=16, ge=0, le=256)
     RECEIPT_VISION_DISABLE_OCR_WARMUP: bool = True
     OCR_MAX_IMAGE_WIDTH: int = 2400
     OCR_MAX_IMAGE_HEIGHT: int = 2400
@@ -267,6 +209,11 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    @property
+    def novel_translation_enabled(self) -> bool:
+        """소설 서비스와 호환 번역을 모두 켠 경우에만 작품별 번역 정책을 등록한다."""
+        return self.AI_NOVEL_ENABLED and self.AI_NOVEL_TRANSLATION_ENABLED
+
     @model_validator(mode="after")
     def validate_voice_frame_range(self) -> "Settings":
         if self.AI_VOICE_MIN_FRAME_DURATION_MS > self.AI_VOICE_MAX_FRAME_DURATION_MS:
@@ -276,6 +223,9 @@ class Settings(BaseSettings):
     # 복구와 일반 호출의 동시성·접수 한도, 복구 최소 시간과 전체 기한의 관계를 검증한다.
     @model_validator(mode="after")
     def validate_receipt_vision_limits(self) -> "Settings":
+        if not self.AI_ACCOUNT_BOOK_ENABLED:
+            return self
+
         if self.RECEIPT_VISION_MAX_RECOVERY_IN_FLIGHT > self.RECEIPT_VISION_MAX_IN_FLIGHT:
             raise ValueError(
                 "RECEIPT_VISION_MAX_RECOVERY_IN_FLIGHT must not exceed the total limit"

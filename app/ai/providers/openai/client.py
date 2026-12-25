@@ -282,17 +282,12 @@ class OpenAIService:
 
         started = time.perf_counter()
         try:
-            # Reading Sol/high may legitimately take longer than the generic
-            # Luna deadline. The service's 80s boundary remains authoritative.
-            client = (
-                self.client.with_options(timeout=150.0)
-                if type_name in {"ACCOUNT_BOOK_SPENDING_ANALYSIS", "ACCOUNT_BOOK_SPENDING_REVIEW"}
-                else self.client.with_options(
-                    timeout=max(85.0, settings.OPENAI_REQUEST_TIMEOUT_SECONDS),
-                )
-                if model == "gpt-5.6-sol"
-                else self.client
-            )
+            # 등록된 작업의 기한을 우선 적용하고, 지정이 없으면 기존 모델별 기한을 유지한다.
+            timeout = policy.provider_timeout_seconds
+            if timeout is None and model == "gpt-5.6-sol":
+                timeout = max(85.0, settings.OPENAI_REQUEST_TIMEOUT_SECONDS)
+            client = self.client if timeout is None else self.client.with_options(timeout=timeout)
+
             response = await client.responses.create(
                 model=model,
                 instructions=rule,
