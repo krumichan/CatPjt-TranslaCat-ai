@@ -21,6 +21,8 @@ def _settings_environment_file() -> str:
 class Settings(BaseSettings):
     # Server
     SERVER_API_KEY: str = ""
+    # 카메라 OCR과 페이지 처리만 제공하는 배치를 선택한다. 기본값은 기존 통합 배치다.
+    AI_OCR_ONLY: bool = False
 
     # CHAT 전용 수신 인증. 기본 legacy는 기존 BE/LL 실행 경로를 보존한다.
     CHAT_AUTH_MODE: str = "legacy"

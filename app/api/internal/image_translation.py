@@ -3,6 +3,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 
+from app.core.config import settings
 from app.features.image_translation.ocr import MAX_IMAGE_BYTES, ImageInputError
 from app.features.image_translation.service import ImageOcrUnavailable, ImageTranslationService
 from app.schemas.image_translation import ImageLanguage, ImagePageTranslation
@@ -13,7 +14,10 @@ router = APIRouter(prefix="/image-translation", tags=["Internal Image Translatio
 @lru_cache(maxsize=1)
 def get_image_translation_service() -> ImageTranslationService:
     """アプリケーションが共有する OCR とテキスト翻訳をページ処理へ接続する。"""
-    from app.api.dependencies import get_ocr_service, get_translation_service
+    if settings.AI_OCR_ONLY:
+        from app.api.ocr_dependencies import get_ocr_service, get_translation_service
+    else:
+        from app.api.dependencies import get_ocr_service, get_translation_service
 
     return ImageTranslationService(get_ocr_service(), get_translation_service())
 

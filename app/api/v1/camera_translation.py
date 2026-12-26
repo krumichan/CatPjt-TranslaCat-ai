@@ -10,6 +10,7 @@ from fastapi.responses import Response
 from fastapi.routing import APIRoute
 
 from app.ai.providers.openai.client import OpenAIService
+from app.core.config import settings
 from app.features.camera_translation.contracts import (
     CameraLanguage,
     CameraTranslationRequest,
@@ -50,7 +51,10 @@ router = APIRouter(
 
 def get_camera_ocr_service() -> OCRService:
     """기존 OCR 모델과 동시성 제한을 공유하는 의존성을 얻는다."""
-    from app.api.dependencies import get_ocr_service
+    if settings.AI_OCR_ONLY:
+        from app.api.ocr_dependencies import get_ocr_service
+    else:
+        from app.api.dependencies import get_ocr_service
 
     return get_ocr_service()
 
@@ -78,10 +82,19 @@ async def camera_ocr(
     )
 
 
-@router.post("/segments", response_model=CameraTranslationResult)
 async def camera_segments(
     request: CameraTranslationRequest,
     provider: Annotated[OpenAIService, Depends(get_camera_model_provider)],
 ) -> CameraTranslationResult:
     """텍스트 영역을 번역하고 각 입력 ID에 응답을 연결한다."""
     return await translate_segments(request, provider)
+
+
+# 전용 OCR 배치에서는 주 AI가 처리하는 텍스트 조각 번역 입구를 열지 않는다.
+if not settings.AI_OCR_ONLY:
+    router.add_api_route(
+        "/segments",
+        camera_segments,
+        methods=["POST"],
+        response_model=CameraTranslationResult,
+    )
