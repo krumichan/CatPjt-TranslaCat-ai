@@ -6,7 +6,24 @@ import argparse
 import json
 import os
 import sys
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+
+
+# 비활성 배치에만 등록되는 인증된 응답을 확인해 단순한 404와 구분한다.
+def verify_voice_disabled() -> None:
+    key = os.environ.get("SERVER_API_KEY", "").strip()
+    if not key:
+        raise RuntimeError("Cannot verify disabled Voice without service credentials")
+
+    request = Request(
+        "http://127.0.0.1:8000/internal/v1/voice/deployment-state",
+        headers={"X-API-KEY": key},
+    )
+    with urlopen(request, timeout=3) as response:
+        state = json.load(response)
+    if not isinstance(state, dict) or state.get("enabled") is not False:
+        raise RuntimeError("Disabled Voice was not confirmed by the running service")
 
 
 # 인증된 준비 상태를 조회해 활성 스트림 수가 정수 0일 때만 정상 반환한다. 확인할 수 없거나 활성 연결이 있으면 예외를 낸다.
@@ -21,8 +38,15 @@ def verify_voice_idle() -> None:
         "http://127.0.0.1:8000/internal/v1/voice/readiness",
         headers={"X-API-KEY": key},
     )
-    with urlopen(request, timeout=3) as response:
-        state = json.load(response)
+    try:
+        with urlopen(request, timeout=3) as response:
+            state = json.load(response)
+    except HTTPError as error:
+        if error.code != 404:
+            raise
+        error.close()
+        verify_voice_disabled()
+        return
 
     # 누락·잘못된 상태를 무음으로 간주하지 않는다. 사용 중이면 기존 서버를 중지하지 않는다.
     active = state.get("activeStreams") if isinstance(state, dict) else None
@@ -62,14 +86,23 @@ def verify_voice_release() -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--require-idle", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--require-idle", action="store_true")
+    mode.add_argument("--require-disabled", action="store_true")
     args = parser.parse_args()
     try:
         if args.require_idle:
             verify_voice_idle()
+        elif args.require_disabled:
+            verify_voice_disabled()
         else:
             verify_voice_release()
     except Exception as error:
         print(f"Voice release verification failed ({type(error).__name__})", file=sys.stderr)
         raise SystemExit(1) from None
-    print("Voice streams idle" if args.require_idle else "Voice release verified: whisper-1@openai")
+    if args.require_idle:
+        print("Voice streams idle")
+    elif args.require_disabled:
+        print("Voice disabled verified")
+    else:
+        print("Voice release verified: whisper-1@openai")

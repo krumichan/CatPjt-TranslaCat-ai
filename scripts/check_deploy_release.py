@@ -71,8 +71,12 @@ if args[0] == "rename":
     end()
 if args[0] == "run":
     if fault == "run": end(11)
-    assert args[args.index("--env") + 1] == "AI_VOICE_STT_PROVIDER=openai"
-    assert "AI_VOICE_REALTIME_PREVIEW_ENABLED=true" in args
+    if fault.startswith("voice_disabled"):
+        assert "AI_VOICE_TRANSLATION_ENABLED=false" in args
+        assert not any(value.startswith("AI_VOICE_STT_PROVIDER=") for value in args)
+    else:
+        assert args[args.index("--env") + 1] == "AI_VOICE_STT_PROVIDER=openai"
+        assert "AI_VOICE_REALTIME_PREVIEW_ENABLED=true" in args
     target = args[args.index("--name") + 1]
     state[target] = {"running": True, "sha": sha, "env": "new-env"}
     end(0, "new-container-id")
@@ -87,8 +91,13 @@ if args[0] == "logs": end(0, "simulated log")
 if args[0] == "exec":
     if args[1:] == ["-i", container, "python", "-", "--require-idle"]:
         assert "def verify_voice_idle" in sys.stdin.read()
-        end(1 if fault in ("voice_busy", "voice_state_unavailable") else 0)
-    assert args[1:] == [container, "python", "scripts/check_voice_release.py"]
+        busy = ("voice_busy", "voice_state_unavailable", "voice_disabled_legacy_busy")
+        end(1 if fault in busy else 0)
+    expected = [container, "python", "scripts/check_voice_release.py"]
+    if fault.startswith("voice_disabled"):
+        assert args[1:] == expected + ["--require-disabled"]
+        end(1 if fault == "voice_disabled_candidate_unavailable" else 0)
+    assert args[1:] == expected
     end(1 if fault == "voice_readiness" else 0, "verified" if fault != "voice_readiness" else "")
 end(99, "unsupported probe call: " + repr(args))
 """
@@ -108,6 +117,11 @@ def main() -> None:
             "checkout",
             "environment",
             "voice_environment",
+            "voice_disabled_success",
+            "voice_disabled_no_key",
+            "voice_disabled_duplicate",
+            "voice_disabled_legacy_busy",
+            "voice_disabled_candidate_unavailable",
             "network",
             "build",
             "voice_busy",
@@ -155,6 +169,13 @@ def main() -> None:
                     newline="\n",
                 )
                 executable.chmod(0o755)
+            # 합성 환경으로 선택값 적용과 중복·누락 거부를 재현한다.
+            retired_env = b"AI_VOICE_TRANSLATION_ENABLED=false\n"
+            if fault != "voice_disabled_no_key":
+                retired_env += b"SERVER_API_KEY=synthetic-retired-server\n"
+            if fault == "voice_disabled_duplicate":
+                retired_env += b"AI_VOICE_TRANSLATION_ENABLED=true\n"
+
             environment = os.environ | {
                 "PATH": str(bins) + os.pathsep + os.environ["PATH"],
                 "PROBE_STATE": str(root / "state.json"),
@@ -166,7 +187,8 @@ def main() -> None:
                     "%%%bad-base64"
                     if fault == "environment"
                     else base64.b64encode(
-                        b"FAKE=probe\n" if fault == "voice_environment"
+                        retired_env if fault.startswith("voice_disabled")
+                        else b"FAKE=probe\n" if fault == "voice_environment"
                         else (
                             b"FAKE=probe\nOPENAI_API_KEY=synthetic\n"
                             b"AI_VOICE_STT_PROVIDER=faster-whisper\n"
@@ -200,7 +222,7 @@ def main() -> None:
             calls = [json.loads(line) for line in (root / "calls.jsonl").read_text().splitlines()]
             assert calls, (fault, "fake commands were not reached", process.stderr)
             assert not list(root.glob(".deploy-env.*")), (fault, "temporary environment leaked")
-            if fault == "success":
+            if fault in ("success", "voice_disabled_success"):
                 assert process.returncode == 0, process.stderr
                 assert after[NAME]["sha"] == SHA and after[NAME]["running"]
                 if exists:
@@ -220,13 +242,16 @@ def main() -> None:
                     "checkout",
                     "environment",
                     "voice_environment",
+                    "voice_disabled_no_key",
+                    "voice_disabled_duplicate",
+                    "voice_disabled_legacy_busy",
                     "network",
                     "build",
                     "voice_busy",
                     "voice_state_unavailable"
                 ):
                     assert not any(call[:2] == ["docker", "stop"] for call in calls), (fault, calls)
-                if fault in ("voice_busy", "voice_state_unavailable"):
+                if fault in ("voice_busy", "voice_state_unavailable", "voice_disabled_legacy_busy"):
                     assert not any(call[0] == "docker" and call[1] in
                                    {"stop", "rename", "run", "rm", "start"} for call in calls)
             results.append(

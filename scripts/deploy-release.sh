@@ -52,10 +52,35 @@ trap 'rollback 143' TERM
 
 printf '%s' "$DEPLOY_ENV_B64" | base64 --decode > "$ENV_FILE"
 test -s "$ENV_FILE"
-grep -Eq '^OPENAI_API_KEY=[^[:space:]]+' "$ENV_FILE" || {
-    echo "Production Voice requires a configured OpenAI credential" >&2
-    false
-}
+# 배포 입력의 명시적 단일 값을 사용한다. 모호한 설정은 컨테이너 교체 전에 거부한다.
+VOICE_ENABLED="$(awk '
+    /^AI_VOICE_TRANSLATION_ENABLED=/ {
+        count++
+        value = substr($0, index($0, "=") + 1)
+        sub(/\r$/, "", value)
+    }
+    END {
+        if (count > 1) exit 1
+        print (count ? value : "true")
+    }
+' "$ENV_FILE")"
+[[ "$VOICE_ENABLED" == "true" || "$VOICE_ENABLED" == "false" ]]
+VOICE_ENV_ARGS=()
+if [[ "$VOICE_ENABLED" == "true" ]]; then
+    grep -Eq '^OPENAI_API_KEY=[^[:space:]]+' "$ENV_FILE" || {
+        echo "Production Voice requires a configured OpenAI credential" >&2
+        false
+    }
+    VOICE_ENV_ARGS+=(--env "AI_VOICE_STT_PROVIDER=$VOICE_STT_PROVIDER")
+    VOICE_ENV_ARGS+=(--env "AI_VOICE_REALTIME_PREVIEW_ENABLED=$VOICE_REALTIME_PREVIEW_ENABLED")
+else
+    grep -Eq '^SERVER_API_KEY=[^[:space:]]+' "$ENV_FILE" || {
+        echo "Voice-disabled AI requires a configured server credential" >&2
+        false
+    }
+fi
+VOICE_ENV_ARGS+=(--env "AI_VOICE_TRANSLATION_ENABLED=$VOICE_ENABLED")
+
 docker network inspect translacat-network >/dev/null 2>&1 || docker network create translacat-network
 # All potentially destructive steps are after a successful immutable-tag build.
 docker build --label "org.opencontainers.image.revision=$SHA" -t "$IMAGE" .
@@ -76,8 +101,7 @@ fi
 REPLACEMENT_ATTEMPTED=true
 docker run -d --name "$CONTAINER" --restart unless-stopped \
     --network translacat-network --env-file "$ENV_FILE" \
-    --env "AI_VOICE_STT_PROVIDER=$VOICE_STT_PROVIDER" \
-    --env "AI_VOICE_REALTIME_PREVIEW_ENABLED=$VOICE_REALTIME_PREVIEW_ENABLED" \
+    "${VOICE_ENV_ARGS[@]}" \
     -v translacat-ai-model-cache:/root/.cache/huggingface -p 8000:8000 "$IMAGE"
 
 actual_revision="$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$CONTAINER")"
@@ -89,8 +113,12 @@ DELAY="${DEPLOY_HEALTH_DELAY_SECONDS:-5}"
 for ((attempt = 1; attempt <= ATTEMPTS; attempt++)); do
     status="$(docker inspect --format '{{.State.Health.Status}}' "$CONTAINER" 2>/dev/null || true)"
     if [[ "$status" == "healthy" ]]; then
-        # 일반 health는 CPU 인식도 정상으로 본다. 실제 모델까지 확인한 뒤 배포 성공으로 판정한다.
-        docker exec "$CONTAINER" python scripts/check_voice_release.py
+        # 활성 배치는 승인된 모델을, 비활성 배치는 인증된 비활성 응답을 확인한다.
+        if [[ "$VOICE_ENABLED" == "true" ]]; then
+            docker exec "$CONTAINER" python scripts/check_voice_release.py
+        else
+            docker exec "$CONTAINER" python scripts/check_voice_release.py --require-disabled
+        fi
         echo "Released $SHA as $CONTAINER."
         if [ "$BACKED_UP" = true ]; then
             echo "Rollback container retained (stopped): $BACKUP"
