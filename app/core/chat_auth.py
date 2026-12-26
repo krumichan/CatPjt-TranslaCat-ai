@@ -11,6 +11,7 @@ CHAT_OPERATIONS = frozenset(
 
 
 class ChatAuthSettings(Protocol):
+    AI_MODEL_EXECUTION_ENABLED: bool
     CHAT_AUTH_MODE: str
     CHAT_AUTH_ENVIRONMENT: str
     CHAT_SERVER_API_KEY: SecretStr
@@ -20,7 +21,7 @@ class ChatAuthSettings(Protocol):
 # 전용 인증이 켜진 환경의 모드·환경·키를 확인한다. 잘못된 경우 키 값을 포함하지 않는 설정 오류를 일으킨다.
 def validate_chat_auth_configuration(settings: ChatAuthSettings) -> None:
     # 기본 legacy는 기존 BE/LL 자격증명을 교체하지 않는다. 전용 수신은 명시적으로 켠다.
-    if settings.CHAT_AUTH_MODE == "legacy":
+    if not settings.AI_MODEL_EXECUTION_ENABLED or settings.CHAT_AUTH_MODE == "legacy":
         return
     if settings.CHAT_AUTH_MODE not in {"dual", "dedicated"}:
         raise ValueError("CHAT_AUTH_MODE must be legacy, dual, or dedicated")
@@ -41,6 +42,14 @@ def validate_chat_auth_configuration(settings: ChatAuthSettings) -> None:
 def authorize_chat_api_key(
     settings: ChatAuthSettings, method: str, path: str, provided: str | None
 ) -> bool | None:
+    # 모델 실행을 끈 배포는 Chat 전용 구성을 요구하지 않고 남은 전용 키는 거부한다.
+    if not settings.AI_MODEL_EXECUTION_ENABLED:
+        key = settings.CHAT_SERVER_API_KEY.get_secret_value()
+        if settings.CHAT_AUTH_MODE != "legacy" and key and provided:
+            if secrets.compare_digest(provided.encode(), key.encode()):
+                return False
+        return None
+
     # 잘못된 활성 구성은 요청 시에도 거부한다. None만 기존 공통 인증 경로로 넘긴다.
     try:
         validate_chat_auth_configuration(settings)

@@ -81,6 +81,7 @@ class Settings(BaseSettings):
     AI_SPEAKING_STT_CPU_THREADS: int = Field(default=4, ge=1, le=64)
 
     # Voice Translation V2 / Internal Streaming Pipeline
+    AI_VOICE_TRANSLATION_ENABLED: bool = True
     # 시작 시 예열만 제어한다. 요청 수락은 실제 provider 준비와 용량으로 판단한다.
     AI_VOICE_WARM_UP: bool = True
     # 외부 음성 전송은 명시적으로 선택한 경우에만 사용하며 자동 전환하지 않는다.

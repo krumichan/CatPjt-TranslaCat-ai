@@ -30,7 +30,7 @@ async def lifespan(app: FastAPI):
     validate_chat_auth_configuration(settings)
     validate_novel_auth_configuration(settings)
 
-    if settings.AI_VOICE_WARM_UP:
+    if settings.AI_VOICE_TRANSLATION_ENABLED and settings.AI_VOICE_WARM_UP:
         await get_voice_translation_service().warm_up()
         await get_voice_speech_evidence_guard().warm_up()
         # 외부 Voice 인식에서는 사용하지 않는 CPU 모델을 미리 적재하지 않는다.
@@ -50,16 +50,18 @@ async def lifespan(app: FastAPI):
         yield
     # 스트림을 먼저 종료해 새 추론 없이 후속 모델과 공유 연결을 정리한다.
     finally:
-        await get_voice_stream_service().shutdown()
-        shutdown_voice_stt = getattr(get_voice_stt_provider(), "shutdown", None)
-        if shutdown_voice_stt is not None:
-            await shutdown_voice_stt()
+        if settings.AI_VOICE_TRANSLATION_ENABLED:
+            await get_voice_stream_service().shutdown()
+            shutdown_voice_stt = getattr(get_voice_stt_provider(), "shutdown", None)
+            if shutdown_voice_stt is not None:
+                await shutdown_voice_stt()
         await get_speech_runtime().shutdown()
         if get_speaking_speech_runtime() is not get_speech_runtime():
             await get_speaking_speech_runtime().shutdown()
         # LL이 요청하는 범용 음성 근거 검사기의 자원을 종료한다.
         await get_speech_evidence_runtime().shutdown()
-        await get_voice_speech_evidence_guard().shutdown()
+        if settings.AI_VOICE_TRANSLATION_ENABLED:
+            await get_voice_speech_evidence_guard().shutdown()
         shutdown_provider = getattr(get_ai_provider(), "shutdown", None)
         if shutdown_provider is not None:
             await shutdown_provider()
