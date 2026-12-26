@@ -193,6 +193,7 @@ def test_chat_key_cannot_expand_scope(authenticated_app, method, path):
 def test_invalid_active_settings_fail_without_secret_diagnostics(changes):
     # 준비
     values = dict(
+        AI_MODEL_EXECUTION_ENABLED=True,
         CHAT_AUTH_MODE="dual",
         CHAT_AUTH_ENVIRONMENT="Development",
         CHAT_SERVER_API_KEY=CHAT_KEY,
