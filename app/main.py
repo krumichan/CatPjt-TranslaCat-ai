@@ -3,6 +3,7 @@ from fastapi import FastAPI
 from app.api.authentication import check_api_key_middleware
 from app.api.internal import internal_router
 from app.api.v1 import api_router
+from app.core.config import settings
 from app.core.config_logger import setup_logging
 from app.core.lifespan import lifespan
 from app.core.openapi import set_custom_openapi
@@ -32,3 +33,10 @@ def home():
         "message": "AI Server is Ready!",
         "version": "v1",
     }
+
+
+if not settings.AI_VOICE_TRANSLATION_ENABLED:
+    @app.get("/internal/v1/voice/deployment-state", include_in_schema=False)
+    def voice_deployment_state() -> dict[str, bool]:
+        """인증된 배포 검사에만 이 프로세스에서 Voice가 비활성임을 반환한다."""
+        return {"enabled": False}

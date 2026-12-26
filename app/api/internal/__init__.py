@@ -4,13 +4,15 @@ from app.api.internal import (
     image_translation,
     speech_execution,
     speech_transcription,
-    voice,
 )
 from app.core.config import settings
 
 internal_router = APIRouter()
 internal_router.include_router(image_translation.router)
-internal_router.include_router(voice.router)
+if settings.AI_VOICE_TRANSLATION_ENABLED:
+    from app.api.internal import voice
+
+    internal_router.include_router(voice.router)
 if settings.AI_MODEL_EXECUTION_ENABLED:
     from app.api.internal import model_execution
 
