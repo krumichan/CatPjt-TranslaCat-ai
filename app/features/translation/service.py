@@ -1,9 +1,15 @@
 import asyncio
 import json
+import logging
+from time import perf_counter_ns
 from typing import Any
 
 from app.ai.ports import TextGenerationProvider
 from app.common.collection_utils import chunk_list
+
+
+logger = logging.getLogger(__name__)
+_IMAGE_TASKS = frozenset({"IMAGE_ja", "IMAGE_ko", "IMAGE_en"})
 
 
 class TranslationService:
@@ -21,8 +27,31 @@ class TranslationService:
         self._concurrency = concurrency
         self.semaphore = asyncio.Semaphore(concurrency)
 
+    # 기존 공급자 선택과 재시도를 그대로 두고 이미지 번역 요청의 슬롯 대기와 공급자 시간을 구분한다.
+    async def _image_call(self, task: str, data: str, schema: dict | None, count: int) -> Any:
+        queued = perf_counter_ns()
+        async with self.semaphore:
+            started = perf_counter_ns()
+            ok = False
+            try:
+                result = await self.provider.call(type_name=task, data=data, schema=schema)
+                ok = True
+                return result
+            finally:
+                # 응답 오류나 취소 시에도 원문·답변·식별자 없이 숫자와 완료 여부만 기록한다.
+                finished = perf_counter_ns()
+                wait_ms = (started - queued) // 1_000_000
+                provider_ms = (finished - started) // 1_000_000
+                # INFO가 꺼진 전용 환경에서도 짧은 호출을 놓치지 않도록 이미지 계측 한 줄만 발행한다.
+                logger.warning(
+                    "image_ai returned=%s items=%d slot_ms=%d provider_ms=%d",
+                    ok, count, wait_ms, provider_ms,
+                )
+
+    # 단일 요청도 배치와 같은 동시성 제한을 사용하고 실패를 호출자에게 전달한다.
     async def translate_single(self, text: str, type_name: str) -> str:
-        # 단일 문장도 배치와 같은 동시성 제한을 사용한다. 실패는 호출자에게 전달한다.
+        if type_name in _IMAGE_TASKS:
+            return self._validate_single_result(await self._image_call(type_name, text, None, 1))
         async with self.semaphore:
             result = await self.provider.call(type_name=type_name, data=text, schema=None)
         return self._validate_single_result(result)
@@ -31,6 +60,10 @@ class TranslationService:
     async def translate_batch(self, texts: list[str], type_name: str) -> list[str]:
         if not texts:
             return []
+
+        # 한 묶음으로 끝나는 만화는 별도 태스크·결과 배열 없이 동일한 개수 검증을 거친다.
+        if type_name in _IMAGE_TASKS and len(texts) <= self.batch_size:
+            return await self._translate_chunk(type_name, texts)
 
         # 한 요청에서는 슬롯 수까지만 작업을 만들고 조각은 작업자가 빌 때 꺼낸다.
         count = (len(texts) + self.batch_size - 1) // self.batch_size
@@ -73,12 +106,16 @@ class TranslationService:
 
         # 다중 입력에서는 배열 응답을 지정한다. 조각별 슬롯을 확보하고 난 뒤에만 같은 배열을 전송한다.
         schema = {"type": "ARRAY", "items": {"type": "STRING"}}
-        async with self.semaphore:
-            result = await self.provider.call(
-                type_name=type_name,
-                data=json.dumps(chunk, ensure_ascii=False),
-                schema=schema,
-            )
+        if type_name in _IMAGE_TASKS:
+            payload = json.dumps(chunk, ensure_ascii=False, separators=(",", ":"))
+            result = await self._image_call(type_name, payload, schema, len(chunk))
+        else:
+            async with self.semaphore:
+                result = await self.provider.call(
+                    type_name=type_name,
+                    data=json.dumps(chunk, ensure_ascii=False),
+                    schema=schema,
+                )
 
         # 모델 출력의 개수·타입·공백 여부는 코드에서 확인한다. 원문/응답은 로그에 남기지 않는다.
         if not isinstance(result, list) or len(result) != len(chunk):
