@@ -1,7 +1,7 @@
 from functools import lru_cache
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 
 from app.core.config import settings
 from app.features.image_translation.ocr import MAX_IMAGE_BYTES, ImageInputError
@@ -24,6 +24,7 @@ def get_image_translation_service() -> ImageTranslationService:
 
 @router.post("/page", response_model=ImagePageTranslation, response_model_exclude_unset=True)
 async def translate_page(
+    response: Response,
     file: Annotated[UploadFile, File()],
     service: Annotated[ImageTranslationService, Depends(get_image_translation_service)],
     source_language: Annotated[ImageLanguage, Form(alias="sourceLanguage")],
@@ -37,9 +38,18 @@ async def translate_page(
 
     # OCR の実行失敗を画像形式・言語の入力エラーと区別する。
     try:
-        return await service.translate_page(
-            contents, file.content_type or "", source_language, target_language
+        timings: dict[str, int] = {}
+        result = await service.translate_page(
+            contents, file.content_type or "", source_language, target_language, timings=timings
         )
+
+        # 認証済み内部リクエストのみに数値を返す。公開 DTO とキャッシュには項目を足さない。
+        response.headers["Server-Timing"] = ", ".join(
+            f"{stage};dur={timings[stage]}"
+            for stage in ("queue", "decode", "ocr", "plan", "translate", "total")
+            if stage in timings
+        )
+        return result
     except ImageInputError as exc:
         raise HTTPException(
             exc.status_code, detail={"code": exc.code, "retryable": False}

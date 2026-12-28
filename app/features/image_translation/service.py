@@ -7,10 +7,10 @@ from typing import Protocol
 
 from anyio.to_thread import run_sync
 
+from app.features.image_translation.balloons import TranslationUnit, translation_units
 from app.features.image_translation.ocr import (
     ImageInputError,
     ImageOcr,
-    _Region,
     decode_image,
     recognize_page,
 )
@@ -55,6 +55,8 @@ class ImageTranslationService:
         content_type: str,
         source_language: ImageLanguage,
         target_language: ImageLanguage,
+        *,
+        timings: dict[str, int] | None = None,
     ) -> ImagePageTranslation:
         """静止画像を処理し、失敗時も確定済みの領域を返す。"""
         if source_language == target_language:
@@ -82,7 +84,10 @@ class ImageTranslationService:
 
             # 対応関係を保持したまま、翻訳済み領域は後続の失敗時にも返す。
             recognized = perf_counter_ns()
-            translations = await self._translate_confirmed_regions(regions, target_language)
+            units = translation_units(regions, target_language)
+            planned = perf_counter_ns()
+            review: set[int] = set()
+            translations = await self._translate_units(units, target_language, review)
             translated = perf_counter_ns()
 
         # OCR 検出の完了、確認が必要な領域、翻訳失敗を異なる状態として返す。
@@ -95,13 +100,13 @@ class ImageTranslationService:
                 polygon=region.polygon,
                 confidence=None,
                 writing_mode=region.writing_mode,
-                needs_review=region.needs_review or index not in translations,
+                needs_review=region.needs_review or index in review or index not in translations,
             )
             for index, region in enumerate(regions)
         ]
-        ocr_needs_review = geometry_needs_review or any(region.needs_review for region in regions)
+        ocr_needs_review = bool(review) or geometry_needs_review or any(region.needs_review for region in regions)
         translation_failed = any(
-            not region.needs_review and index not in translations
+            not region.needs_review and index not in review and index not in translations
             for index, region in enumerate(regions)
         )
         state: ImagePageState = "READY" if segments else "NO_TEXT"
@@ -119,32 +124,37 @@ class ImageTranslationService:
                 "TRANSLATION_TEMPORARY" if translation_failed else "OCR_UNCERTAIN"
             )
             result.retryable = translation_failed
-        # 成功・空ページ・部分失敗を区別し、再試行判断には従来の応答のみを使う。
-        logger.info(
-            "image_page state=%s queue_ms=%d decode_ms=%d ocr_ms=%d translate_ms=%d total_ms=%d",
-            state,
-            (admitted - queued) // 1_000_000,
-            (decoded - admitted) // 1_000_000,
-            (recognized - decoded) // 1_000_000,
-            (translated - recognized) // 1_000_000,
-            (perf_counter_ns() - queued) // 1_000_000,
+
+        # 内部レスポンスには同じ要求の時刻差だけを渡す。並列バッチの経過時間は合算しない。
+        elapsed = {
+            "queue": (admitted - queued) // 1_000_000,
+            "decode": (decoded - admitted) // 1_000_000,
+            "ocr": (recognized - decoded) // 1_000_000,
+            "plan": (planned - recognized) // 1_000_000,
+            "translate": (translated - planned) // 1_000_000,
+            "total": (perf_counter_ns() - queued) // 1_000_000,
+        }
+        if timings is not None:
+            timings.update(elapsed)
+
+        # 専用ランチャーの INFO が無効でも短いページを失わない。集計対象の一行だけを出力する。
+        logger.warning(
+            "image_page state=%s queue_ms=%d decode_ms=%d ocr_ms=%d translate_ms=%d total_ms=%d "
+            "plan_ms=%d regions=%d units=%d",
+            state, elapsed["queue"], elapsed["decode"], elapsed["ocr"], elapsed["translate"],
+            elapsed["total"], elapsed["plan"], len(regions), len(units),
         )
         return result
 
     # アイテムの位置を維持し、失敗した単位だけを未翻訳のまま残す。
-    async def _translate_confirmed_regions(
-        self, regions: list[_Region], target_language: ImageLanguage
+    async def _translate_units(
+        self, eligible: list[TranslationUnit], target_language: ImageLanguage, review: set[int]
     ) -> dict[int, str]:
-        eligible = [
-            (index, region.text)
-            for index, region in enumerate(regions)
-            if not region.needs_review
-        ]
         translations: dict[int, str] = {}
 
         # 一つの要求だけを実行し、通信失敗時は欠けた領域をそのまま再試行対象に残す。
-        async def submit(chunk: list[tuple[int, str]]) -> None:
-            texts = [text for _, text in chunk]
+        async def submit(chunk: list[TranslationUnit]) -> None:
+            texts = [unit.source for unit in chunk]
             try:
                 async with self._translation_slots:
                     values = await self._translation.translate_batch(
@@ -158,10 +168,14 @@ class ImageTranslationService:
                 logger.warning("Page translation batch failed. error_type=%s", type(exc).__name__)
                 return
 
-            # 完了順序に依存せず元の領域番号で取り出せるようにする。
-            translations.update(
-                (index, value) for (index, _), value in zip(chunk, values, strict=True)
-            )
+            # 完了順序に依存せず元の領域へ戻す。短い訳を繰り返したり有料で再要求したりしない。
+            for unit, value in zip(chunk, values, strict=True):
+                assigned = unit.distribute(value)
+                if assigned is None:
+                    review.update(unit.indices)
+                    translations[unit.indices[0]] = value
+                else:
+                    translations.update(assigned)
 
         # 一枚につき最大二つの処理を並行させる。取消時は進行中の子処理も終了してから戻る。
         if len(eligible) <= _TRANSLATION_CHUNK:

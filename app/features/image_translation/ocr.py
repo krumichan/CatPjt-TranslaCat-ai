@@ -4,6 +4,7 @@ import io
 import math
 import unicodedata
 from collections import defaultdict
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from typing import Protocol
 
@@ -112,7 +113,12 @@ async def recognize_page(
     # 隣接タイルの重複部分を残して、境界で分かれた認識を照合する。
     while top < height:
         bottom = min(top + _TILE_HEIGHT, height)
-        with image.crop((0, top, width, bottom)) as tile:
+        # 一枚に収まる原稿は既に向きと色を正規化済み。読み取り専用で借り、所有者だけが閉じる。
+        tile_context = (
+            nullcontext(image) if top == 0 and bottom == height
+            else image.crop((0, top, width, bottom))
+        )
+        with tile_context as tile:
             document = await ocr.extract_document_from_image(
                 tile, ocr_language=_OCR_LANGUAGES[language], ocr_version=_OCR_VERSION
             )
