@@ -221,6 +221,10 @@ class Settings(BaseSettings):
     # OCR remains available on demand, but receipt Vision startup must not load
     # Paddle models before an explicit OCR request.
     OCR_WARM_UP: bool = False
+    # 전용 OCR 프로세스에서만 한 모델로 제한한다. 기본 배치는 기존 캐시를 유지한다.
+    OCR_SINGLE_MODEL: bool = False
+    # PP-OCRv5 검출기만 경량형으로 선택할 수 있다. 기존 언어별 인식기는 유지한다.
+    OCR_V5_MOBILE_DETECTION: bool = False
     RECEIPT_VISION_DISABLE_OCR_WARMUP: bool = True
     OCR_MAX_IMAGE_WIDTH: int = 2400
     OCR_MAX_IMAGE_HEIGHT: int = 2400

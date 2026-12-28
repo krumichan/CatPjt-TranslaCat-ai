@@ -1,12 +1,16 @@
 import asyncio
+import gc
 import io
 import logging
 import os
 import tempfile
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from anyio import CancelScope
 from anyio.to_thread import run_sync
 from fastapi import HTTPException, UploadFile
 from PIL import Image, ImageOps
@@ -14,6 +18,13 @@ from PIL import Image, ImageOps
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
+
+# PaddleOCR 3.7.0 で検出器を明示すると言語指定が無効になるため、既定の認識器も指定する。
+_V5_RECOGNIZERS = {
+    "japan": "PP-OCRv5_server_rec",
+    "en": "en_PP-OCRv5_mobile_rec",
+    "korean": "korean_PP-OCRv5_mobile_rec",
+}
 
 
 @dataclass(frozen=True)
@@ -46,7 +57,67 @@ class OCRService:
         self._create_lock = asyncio.Lock()
         self._predict_lock = asyncio.Lock()
 
+        # 単一モデル設定の OCR プロセスだけがモデルの準備と認識を同じスレッドで行う。
+        self._worker = (
+            ThreadPoolExecutor(max_workers=1, thread_name_prefix="ocr-model")
+            if settings.AI_OCR_ONLY and settings.OCR_SINGLE_MODEL
+            else None
+        )
+
+    # ワーカーが終了するまで画像と一時ファイルを保持し、待機中の取消は即時に反映する。
+    async def _run_serial(
+        self,
+        language: str,
+        version: str,
+        operation: Callable[[Any], OCRDocument],
+    ) -> OCRDocument:
+        assert self._worker is not None
+        async with self._predict_lock:
+            loop = asyncio.get_running_loop()
+            future = loop.run_in_executor(
+                self._worker, self._run_with_model, language, version, operation
+            )
+
+            # 外部から繰り返し取り消されても、実行中のネイティブ処理を切り離さない。
+            with CancelScope(shield=True):
+                try:
+                    return await asyncio.shield(future)
+                except asyncio.CancelledError:
+                    while not future.done():
+                        try:
+                            await asyncio.shield(future)
+                        except asyncio.CancelledError:
+                            continue
+                        except Exception:
+                            break
+                    if not future.cancelled():
+                        future.exception()
+                    raise
+
+    # 専用スレッド内でのみ参照を管理し、次のモデル生成前に古い循環参照も解放する。
+    def _run_with_model(
+        self,
+        language: str,
+        version: str,
+        operation: Callable[[Any], OCRDocument],
+    ) -> OCRDocument:
+        key = (language, version)
+        if key not in self._ocr_cache:
+            if self._ocr_cache:
+                self._ocr_cache.clear()
+                gc.collect()
+            self._ocr_cache[key] = self._create_ocr(language, version)
+
+        return operation(self._ocr_cache[key])
+
     async def warm_up(self) -> None:
+        """専用モードでは実処理と同じワーカーで設定済みモデルを準備する。"""
+        if self._worker is not None:
+            await self._run_serial(
+                settings.OCR_LANGUAGE, settings.OCR_VERSION, lambda _: OCRDocument()
+            )
+            return
+
         await self._get_ocr(settings.OCR_LANGUAGE)
 
     async def extract_text_from_upload(
@@ -75,6 +146,13 @@ class OCRService:
 
         try:
             language = (ocr_language or settings.OCR_LANGUAGE).strip()
+            if self._worker is not None:
+                return await self._run_serial(
+                    language,
+                    settings.OCR_VERSION,
+                    lambda model: self._extract_document_from_path(model, temp_file_path),
+                )
+
             ocr = await self._get_ocr(language)
 
             async with self._predict_lock:
@@ -97,6 +175,13 @@ class OCRService:
         ocr_version: str,
     ) -> OCRDocument:
         """正規化済み画像のピクセル座標を維持し、指定した OCR モデルで認識する。"""
+        if self._worker is not None:
+            return await self._run_serial(
+                ocr_language,
+                ocr_version,
+                lambda model: self._extract_document_from_image(model, image),
+            )
+
         ocr = await self._get_ocr(ocr_language, ocr_version=ocr_version)
 
         # 共有モデルを並行して呼ばず、認識中は画像を呼び出し元へ戻さない。
@@ -220,10 +305,26 @@ class OCRService:
                 "PaddleOCR가 설치되어 있지 않습니다. requirements.txt를 확인해주세요."
             ) from exc
 
+        # 対象外の言語・版と通常のプロセスでは従来の自動選択を維持する。
+        mobile = (
+            settings.AI_OCR_ONLY
+            and settings.OCR_V5_MOBILE_DETECTION
+            and ocr_version == "PP-OCRv5"
+            and language in _V5_RECOGNIZERS
+        )
+        models = (
+            {
+                "text_detection_model_name": "PP-OCRv5_mobile_det",
+                "mkldnn_cache_capacity": 1,
+                "text_recognition_model_name": _V5_RECOGNIZERS[language],
+            }
+            if mobile
+            else {"lang": language, "ocr_version": ocr_version}
+        )
+
         try:
             return PaddleOCR(
-                lang=language,
-                ocr_version=ocr_version,
+                **models,
                 use_doc_orientation_classify=False,
                 use_doc_unwarping=False,
                 use_textline_orientation=False,
@@ -234,6 +335,9 @@ class OCRService:
                 cpu_threads=settings.OCR_CPU_THREADS,
             )
         except (TypeError, ValueError):
+            # 指定した軽量検出器の起動失敗時に、別の大型モデルを自動で起動しない。
+            if mobile:
+                raise
             logger.info(
                 "PaddleOCR 3.x 파라미터 초기화에 실패하여 2.x 호환 파라미터로 재시도합니다."
             )
