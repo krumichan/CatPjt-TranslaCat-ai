@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import io
+import logging
 from collections import deque
 from pathlib import Path
 from typing import Any
@@ -228,3 +230,79 @@ async def test_shared_ocr_image_adapter_does_not_resize(monkeypatch: pytest.Monk
     assert calls == [("en", "PP-OCRv5")]
     assert result.lines[0].bounding_box == [[2400, 16], [2499, 16], [2499, 4], [2400, 4]]
     assert len(file_paths) == 1 and not file_paths[0].exists()
+
+
+# 元の領域順を保持し、同じページで二要求、全体で四要求を超えない。
+@pytest.mark.asyncio
+async def test_parallel_pages_are_bounded_and_redacted(caplog: pytest.LogCaptureFixture) -> None:
+    documents = [
+        OCRDocument([
+            _line(f"private{i}", 8, i * 13, 60, i * 13 + 5) for i in range(43)
+        ]) for _ in range(3)
+    ]
+    active = 0
+    peak = 0
+    sizes: list[int] = []
+
+    class Delayed:
+        # 一番目の要求だけ遅らせ、処理順が逆転したときの取り違えを検知する。
+        async def translate_batch(self, texts: list[str], type_name: str) -> list[str]:
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            sizes.append(len(texts))
+            try:
+                await asyncio.sleep(0.02 if texts[0] == "private0" else 0.002)
+                return [f"out-{text}" for text in texts]
+            finally:
+                active -= 1
+
+    service = ImageTranslationService(_Ocr(*documents), Delayed())
+    image = _image(120, 590)
+    with caplog.at_level(logging.INFO, logger="app.features.image_translation.service"):
+        first = await service.translate_page(image, "image/png", "en", "ja")
+        assert peak == 2
+        others = await asyncio.gather(
+            service.translate_page(image, "image/png", "en", "ja"),
+            service.translate_page(image, "image/png", "en", "ja"),
+        )
+
+    assert active == 0 and peak == 4
+    assert sorted(sizes) == [3] * 3 + [20] * 6
+    for result in [first, *others]:
+        assert [s.translated_text for s in result.segments] == [f"out-private{i}" for i in range(43)]
+    assert "private" not in caplog.text
+    for name in ("queue_ms", "decode_ms", "ocr_ms", "translate_ms", "total_ms"):
+        assert caplog.text.count(name + "=") == 3
+
+
+# 親を中止した後に余分な翻訳を開始せず、処理枠と待機中の子をすべて解放する。
+@pytest.mark.asyncio
+async def test_page_cancellation_joins_both_requests() -> None:
+    started = asyncio.Event()
+    calls = 0
+    finished = 0
+
+    class Paused:
+        async def translate_batch(self, texts: list[str], type_name: str) -> list[str]:
+            nonlocal calls, finished
+            calls += 1
+            if calls == 2:
+                started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                finished += 1
+            return texts
+
+    ocr = _Ocr(OCRDocument([
+        _line(f"line{i}", 8, i * 13, 60, i * 13 + 5) for i in range(42)
+    ]))
+    service = ImageTranslationService(ocr, Paused())
+    task = asyncio.create_task(service.translate_page(_image(120, 590), "image/png", "en", "ja"))
+    await asyncio.wait_for(started.wait(), timeout=3)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert calls == finished == 2

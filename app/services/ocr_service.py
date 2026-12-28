@@ -53,6 +53,7 @@ class OCRDocument:
 
 class OCRService:
     def __init__(self) -> None:
+        self._vertical_reader = None
         self._ocr_cache: dict[tuple[str, str], Any] = {}
         self._create_lock = asyncio.Lock()
         self._predict_lock = asyncio.Lock()
@@ -104,6 +105,7 @@ class OCRService:
         key = (language, version)
         if key not in self._ocr_cache:
             if self._ocr_cache:
+                self._vertical_reader = None
                 self._ocr_cache.clear()
                 gc.collect()
             self._ocr_cache[key] = self._create_ocr(language, version)
@@ -179,7 +181,7 @@ class OCRService:
             return await self._run_serial(
                 ocr_language,
                 ocr_version,
-                lambda model: self._extract_document_from_image(model, image),
+                lambda model: self._read_image(model, image, ocr_language, ocr_version),
             )
 
         ocr = await self._get_ocr(ocr_language, ocr_version=ocr_version)
@@ -187,6 +189,31 @@ class OCRService:
         # 共有モデルを並行して呼ばず、認識中は画像を呼び出し元へ戻さない。
         async with self._predict_lock:
             return await run_sync(self._extract_document_from_image, ocr, image)
+
+    # 専用ワーカーの日本語画像だけを補助対象にする。通常のアップロード処理には適用しない。
+    def _read_image(
+        self, model: Any, image: Image.Image, language: str, version: str
+    ) -> OCRDocument:
+        original = self._extract_document_from_image(model, image)
+        folder = settings.OCR_JAPANESE_VERTICAL_MODEL_DIR.strip()
+        if language != "japan" or version != "PP-OCRv5" or not folder or not original.lines:
+            return original
+
+        # 追加モデルが欠ける場合や処理に失敗した場合は元の認識結果をそのまま返す。
+        try:
+            from app.services.japanese_reader import JapaneseReader
+            from app.services.vertical_columns import refine_columns
+
+            def recognize(crop: Image.Image) -> tuple[str, float] | None:
+                """縦列の候補が存在するときだけ、ローカルの重みを検証して開く。"""
+                if self._vertical_reader is None:
+                    self._vertical_reader = JapaneseReader(Path(folder))
+                return self._vertical_reader.read(crop)
+
+            return refine_columns(image, original, recognize)
+        except Exception:
+            logger.warning("Japanese vertical recognition unavailable")
+            return original
 
     # OCR が終了するまで一時ファイルを保持し、再縮小・損失圧縮を避ける。
     def _extract_document_from_image(self, ocr: Any, image: Image.Image) -> OCRDocument:

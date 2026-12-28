@@ -223,6 +223,8 @@ class Settings(BaseSettings):
     OCR_WARM_UP: bool = False
     # 전용 OCR 프로세스에서만 한 모델로 제한한다. 기본 배치는 기존 캐시를 유지한다.
     OCR_SINGLE_MODEL: bool = False
+    # 전용 OCR의 일본어 세로 열 보조 인식기에만 쓰는 로컬 모델 디렉터리다.
+    OCR_JAPANESE_VERTICAL_MODEL_DIR: str = ""
     # PP-OCRv5 검출기만 경량형으로 선택할 수 있다. 기존 언어별 인식기는 유지한다.
     OCR_V5_MOBILE_DETECTION: bool = False
     RECEIPT_VISION_DISABLE_OCR_WARMUP: bool = True
