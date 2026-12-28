@@ -10,6 +10,18 @@ import pytest
 from app.features.translation.service import TranslationService
 
 
+@pytest.fixture(autouse=True)
+def capture_translation_logs(caplog, monkeypatch):
+    """전체 앱의 로그 전파 설정과 관계없이 번역 로그 한 건을 한 번만 수집한다."""
+    logger = logging.getLogger("app.features.translation.service")
+    monkeypatch.setattr(logger, "propagate", False)
+    logger.addHandler(caplog.handler)
+    try:
+        yield
+    finally:
+        logger.removeHandler(caplog.handler)
+
+
 class _Provider:
     # 실제 번역 요청 대신 입력 순서를 보존한 고정 응답을 생성한다.
     def __init__(self):
