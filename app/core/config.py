@@ -62,6 +62,10 @@ class Settings(BaseSettings):
     OPENAI_API_KEY: str = ""
     OPENAI_MODEL_LUNA: str = "gpt-5.6-luna"
     OPENAI_MODEL_MINI: str = "gpt-5-mini"
+    # 생략할 때만 기본 모델을 사용하고 공백이 섞인 식별자는 시작 시 거부한다.
+    OPENAI_MODEL_IMAGE_TRANSLATION: str = Field(
+        default="gpt-5.4-mini-2026-03-17", pattern=r"^\S+$"
+    )
     OPENAI_MODEL_NANO: str = "gpt-5-nano"
     OPENAI_REQUEST_TIMEOUT_SECONDS: float = Field(default=60.0, gt=0, le=300)
     # Selected after a fixed six-case A/B comparison. Only Reading passage,

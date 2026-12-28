@@ -76,4 +76,8 @@ def get_model_name_for_tier(tier: AiModelTier) -> str:
 
 
 def get_model_name_for_task(type_name: str) -> str:
+    """웹툰 세 언어의 전송 모델만 분리하고 나머지는 기존 등급 설정을 따른다."""
+    if type_name in {"IMAGE_ja", "IMAGE_ko", "IMAGE_en"}:
+        return settings.OPENAI_MODEL_IMAGE_TRANSLATION
+
     return get_model_name_for_tier(get_task_model_policy(type_name).tier)
