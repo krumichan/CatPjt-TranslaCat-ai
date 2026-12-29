@@ -23,6 +23,9 @@ class Settings(BaseSettings):
     # Server
     SERVER_API_KEY: str = ""
 
+    # 웹툰 OCR 발신자 전용 수신 키다. 미등록 상태로 다른 서비스를 독립 기동할 수 있다.
+    WEBTOON_SERVER_API_KEY: SecretStr = Field(default_factory=lambda: SecretStr(""), repr=False)
+
     # CHAT 전용 수신 인증. 기본 legacy는 기존 BE/LL 실행 경로를 보존한다.
     CHAT_AUTH_MODE: str = "legacy"
     CHAT_AUTH_ENVIRONMENT: str = ""
@@ -38,8 +41,12 @@ class Settings(BaseSettings):
     NOVEL_AUTH_ENVIRONMENT: str = ""
     NOVEL_SERVER_API_KEY: SecretStr = Field(default_factory=lambda: SecretStr(""), repr=False)
     NOVEL_FISH_API_KEY: SecretStr = Field(default_factory=lambda: SecretStr(""), repr=False)
-    NOVEL_FISH_AUDIO_01_REFERENCE_ID: SecretStr = Field(default_factory=lambda: SecretStr(""), repr=False)
-    NOVEL_FISH_AUDIO_02_REFERENCE_ID: SecretStr = Field(default_factory=lambda: SecretStr(""), repr=False)
+    NOVEL_FISH_AUDIO_01_REFERENCE_ID: SecretStr = Field(
+        default_factory=lambda: SecretStr(""), repr=False
+    )
+    NOVEL_FISH_AUDIO_02_REFERENCE_ID: SecretStr = Field(
+        default_factory=lambda: SecretStr(""), repr=False
+    )
     NOVEL_MODEL_PROFILE_MAX_CONCURRENCY: int = Field(default=2, ge=1, le=10)
     NOVEL_MODEL_PROFILE_MAX_QUEUE: int = Field(default=64, ge=0, le=256)
 

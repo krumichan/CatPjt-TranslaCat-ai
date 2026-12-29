@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 from app.core.chat_auth import authorize_chat_api_key
 from app.core.config import settings
 from app.core.novel_auth import authorize_novel_api_key
+from app.core.webtoon_auth import authorize_webtoon_api_key
 from app.schemas.voice_translation import VoiceErrorCode, VoiceStage
 
 
@@ -15,6 +16,16 @@ from app.schemas.voice_translation import VoiceErrorCode, VoiceStage
 # 허용한 요청만 다음 핸들러로 넘기며, 공용 문서 경로는 전용 키 판정 대상이 아닐 때 통과시킨다.
 async def check_api_key_middleware(request: Request, call_next):
     exempt_paths = ["/", "/docs", "/redoc", "/openapi.json"]
+
+    # 전용 경로와 전용 키는 양방향으로 격리한다. 거절한 요청을 공통 키로 재판정하지 않는다.
+    webtoon = authorize_webtoon_api_key(
+        settings, request.method, request.url.path, request.headers.getlist("X-API-KEY")
+    )
+    if webtoon is False:
+        return JSONResponse(status_code=401, content={"detail": "인증되지 않은 요청입니다."})
+    if webtoon is True:
+        request.state.webtoon_authenticated = True
+        return await call_next(request)
 
     # 소설·Chat 전용 키의 명시적 거부가 있으면 다른 키 정책으로 다시 허용하지 않는다.
     provided_api_key = request.headers.get("X-API-KEY")
@@ -25,7 +36,8 @@ async def check_api_key_middleware(request: Request, call_next):
         settings, request.method, request.url.path, provided_api_key
     )
 
-    # 둘 중 하나라도 명시 거부하면 전용 인증으로 승인하지 않는다. 나머지 요청에서 공개 경로와 공통 키를 차례로 판단한다.
+    # 둘 중 하나라도 명시 거부하면 전용 인증으로 승인하지 않는다.
+    # 나머지 요청에서 공개 경로와 공통 키를 차례로 판단한다.
     if novel_decision is not False and chat_decision is not False and (
         novel_decision is True or chat_decision is True
     ):
