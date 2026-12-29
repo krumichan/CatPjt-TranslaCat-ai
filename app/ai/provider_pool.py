@@ -6,6 +6,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from app.ai.call_timing import current_timing
+
 
 class AiProviderPoolUnavailableError(RuntimeError):
     status_code = 503
@@ -107,7 +109,8 @@ class AiProviderPool:
             if shutdown is not None:
                 await shutdown()
 
-    # 모델 이름을 제공하는 첫 등록 슬롯에 작업 종류를 전달한다. 그런 기능을 가진 슬롯이 없으면 unknown을 돌려준다.
+    # 모델 이름을 제공하는 첫 등록 슬롯에 작업 종류를 전달한다.
+    # 그런 기능을 가진 슬롯이 없으면 unknown을 돌려준다.
     def model_name_for(self, type_name: str) -> str:
         slot = self._first_capable_slot("model_name_for")
         if slot is None:
@@ -198,8 +201,11 @@ class AiProviderPool:
             previous_source_text=previous_source_text,
         )
 
-    # 기능을 제공하는 준비된 슬롯에서 결과를 받는다. 일시 장애만 다른 후보에 넘기고 호출 취소는 전파한다.
+    # 기능을 제공하는 준비된 슬롯에서 결과를 받는다.
+    # 일시 장애만 다른 후보에 넘기고 호출 취소는 전파한다.
     async def _invoke(self, method_name: str, **kwargs: Any) -> Any:
+        # 요청한 호출에서만 내부 냉각 대기와 공급자 슬롯 획득 시간을 구분한다.
+        timing = current_timing()
         candidates = self._candidate_slots(method_name)
         if not candidates:
             cooldown_wait = self._cooldown_wait_seconds(method_name)
@@ -207,16 +213,25 @@ class AiProviderPool:
                 # A short provider cooldown should queue work rather than making every
                 # application-level retry fail immediately with 503. The caller's
                 # overall timeout still bounds this wait.
+                if timing:
+                    timing.mark("cooldown")
                 await asyncio.sleep(cooldown_wait)
+                if timing:
+                    timing.mark()
                 candidates = self._candidate_slots(method_name)
 
         if not candidates:
             raise AiProviderPoolUnavailableError(f"No ready AI provider supports {method_name}")
 
-        # 후보 목록을 만든 후 대기 중 상태가 바뀔 수 있으므로 제한기를 얻은 뒤 다시 준비 상태를 검사한다.
+        # 후보 목록을 만든 후 대기 중 상태가 바뀔
+        # 수 있으므로 제한기를 얻은 뒤 다시 준비 상태를 검사한다.
         last_transient_error: Exception | None = None
         for slot in candidates:
+            if timing:
+                timing.mark("pool")
             async with slot.semaphore:
+                if timing:
+                    timing.mark()
                 if not slot.ready or slot.cooling_down:
                     continue
 
@@ -230,11 +245,13 @@ class AiProviderPool:
                 except Exception as exc:
                     if not self._is_transient_provider_error(exc):
                         raise
-                    # 실패한 공급자만 냉각하고 다음 후보를 시도한다. 모두 실패하면 실제 일시 오류를 보존한다.
+                    # 실패한 공급자만 냉각하고 다음 후보를 시도한다.
+                    # 모두 실패하면 실제 일시 오류를 보존한다.
                     slot.activate_cooldown(self._retry_after_seconds(exc))
                     last_transient_error = exc
                 finally:
-                    # 반환·예외·취소가 모두 부하 계산에서 빠져 다음 호출이 실제 동시 사용량을 보게 한다.
+                    # 반환·예외·취소가 모두 부하 계산에서
+                    # 빠져 다음 호출이 실제 동시 사용량을 보게 한다.
                     slot.active_calls = max(0, slot.active_calls - 1)
 
         if last_transient_error is not None:
@@ -261,7 +278,8 @@ class AiProviderPool:
                 return slot
         return None
 
-    # 같은 기능으로 다시 열릴 수 있는 슬롯 중 가장 짧은 대기만 반환한다. 지원 슬롯이 없으면 대기하지 않는다.
+    # 같은 기능으로 다시 열릴 수 있는 슬롯 중 가장 짧은 대기만 반환한다.
+    # 지원 슬롯이 없으면 대기하지 않는다.
     def _cooldown_wait_seconds(self, method_name: str) -> float | None:
         now = time.monotonic()
         waits = [
@@ -273,7 +291,8 @@ class AiProviderPool:
         ]
         return min(waits) if waits else None
 
-    # 공급자가 반환한 재시도 헤더에서 초를 찾는다. 밀리초 헤더가 있으면 먼저 검사하고 읽을 수 없는 값은 None으로 둔다.
+    # 공급자가 반환한 재시도 헤더에서 초를 찾는다.
+    # 밀리초 헤더가 있으면 먼저 검사하고 읽을 수 없는 값은 None으로 둔다.
     @staticmethod
     def _retry_after_seconds(exc: Exception) -> float | None:
         response = getattr(exc, "response", None)
@@ -297,7 +316,8 @@ class AiProviderPool:
             return None
         return None
 
-    # 다른 공급자에 넘겨도 되는 일시 오류인지 판단한다. 제공자가 명시적으로 재시도를 금지한 경우를 우선한다.
+    # 다른 공급자에 넘겨도 되는 일시 오류인지 판단한다.
+    # 제공자가 명시적으로 재시도를 금지한 경우를 우선한다.
     @staticmethod
     def _is_transient_provider_error(exc: Exception) -> bool:
         # A provider may explicitly mark refusal/token-limit output as nonretryable.

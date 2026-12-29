@@ -12,6 +12,7 @@ from openai.types.responses.response_input_param import ResponseInputParam
 from openai.types.responses.response_text_config_param import ResponseTextConfigParam
 from openai.types.shared_params.reasoning import Reasoning
 
+from app.ai.call_timing import current_timing
 from app.ai.model_policy import (
     AiModelTier,
     get_model_name_for_task,
@@ -67,7 +68,8 @@ class OpenAIService:
         if self.ready:
             _ = self.client
 
-    # 만들어 둔 비동기 SDK 클라이언트를 닫고 참조를 지운다. 클라이언트를 사용한 적이 없으면 반환한다.
+    # 만들어 둔 비동기 SDK 클라이언트를 닫고 참조를 지운다.
+    # 클라이언트를 사용한 적이 없으면 반환한다.
     async def shutdown(self) -> None:
         if self._client is None:
             return
@@ -179,7 +181,8 @@ class OpenAIService:
         )
         return result.data
 
-    # 이미지와 MIME 및 프롬프트를 같은 요청에 담아 레지스트리의 작업으로 실행한다. 응답과 해당 호출의 진단 정보를 반환한다.
+    # 이미지와 MIME 및 프롬프트를 같은 요청에 담아 레지스트리의 작업으로 실행한다.
+    # 응답과 해당 호출의 진단 정보를 반환한다.
     async def call_with_image_with_metadata(
         self,
         type_name: str,
@@ -191,7 +194,8 @@ class OpenAIService:
         encoded = base64.b64encode(image_bytes).decode("ascii")
         image_url = f"data:{mime_type};base64,{encoded}"
 
-        # 데이터 URL에 실제 이미지 형식을 포함한 뒤 텍스트와 이미지가 같은 사용자 입력 안에 오도록 조립한다.
+        # 데이터 URL에 실제 이미지 형식을 포함한 뒤
+        # 텍스트와 이미지가 같은 사용자 입력 안에 오도록 조립한다.
         user_input = [
             {
                 "role": "user",
@@ -212,7 +216,8 @@ class OpenAIService:
             schema=schema,
         )
 
-    # 발화와 이전 문맥을 받아 번역 결과·읽기 토큰·사용량을 반환한다. 검증할 수 없는 모델 결과는 예외로 전파한다.
+    # 발화와 이전 문맥을 받아 번역 결과·읽기 토큰·사용량을 반환한다.
+    # 검증할 수 없는 모델 결과는 예외로 전파한다.
     async def translate_voice_utterance(
         self,
         *,
@@ -256,7 +261,8 @@ class OpenAIService:
             logger.warning("Voice translation provider call failed")
             raise
 
-    # 등록된 작업의 프롬프트·모델·토큰 한도로 Responses를 호출한다. 타입·응답 구조가 맞지 않으면 오류를 전달한다.
+    # 등록된 작업의 프롬프트·모델·토큰 한도로 Responses를 호출한다.
+    # 타입·응답 구조가 맞지 않으면 오류를 전달한다.
     async def _create_response(
         self,
         *,
@@ -280,6 +286,7 @@ class OpenAIService:
             verbosity=policy.verbosity,
         )
 
+        timing = current_timing()
         started = time.perf_counter()
         try:
             # 등록된 작업의 기한을 우선 적용하고, 지정이 없으면 기존 모델별 기한을 유지한다.
@@ -288,6 +295,9 @@ class OpenAIService:
                 timeout = max(85.0, settings.OPENAI_REQUEST_TIMEOUT_SECONDS)
             client = self.client if timeout is None else self.client.with_options(timeout=timeout)
 
+            # SDK 대기는 요청 전송부터 응답 수신까지다. 서버 내부에서만 쓴 시간은 아니다.
+            if timing:
+                timing.mark("sdk")
             response = await client.responses.create(
                 model=model,
                 instructions=rule,
@@ -298,6 +308,8 @@ class OpenAIService:
                 prompt_cache_key=self._prompt_cache_key(type_name, model),
                 store=False,
             )
+            if timing:
+                timing.mark("decode")
             data = decode_response(response, structured=schema is not None)
 
             # 일반 번역의 최상위 배열은 provider 전송용 object에서만 꺼낸다.
@@ -313,8 +325,11 @@ class OpenAIService:
                     )
                 data = data["items"]
 
-            # 배열 래퍼를 검증한 뒤 같은 응답의 사용량과 종료 사유를 추출한다. 추가 요청은 하지 않는다.
+            # 배열 래퍼를 검증한 뒤 같은 응답의 사용량과 종료 사유를 추출한다.
+            # 추가 요청은 하지 않는다.
             usage = getattr(response, "usage", None)
+            if timing:
+                timing.record_usage(usage)
             incomplete = getattr(response, "incomplete_details", None)
             incomplete_reason = (
                 incomplete.get("reason")
@@ -334,6 +349,8 @@ class OpenAIService:
                 latency_ms=round((time.perf_counter() - started) * 1000),
             )
         except Exception as exc:
+            if timing:
+                timing.mark()
             # Prompt/API key/Provider body 전체는 기록하지 않는다. 4xx 원인 판별에 필요한
             # 안전한 구조화 메타데이터와 schema fingerprint만 남긴다.
             diagnostic = safe_openai_error_metadata(exc, schema=schema)
@@ -355,6 +372,9 @@ class OpenAIService:
                 diagnostic["provider_message_hint"],
             )
             raise
+        finally:
+            if timing:
+                timing.mark()
 
     @staticmethod
     def _prompt_cache_key(type_name: str, model: str) -> str:

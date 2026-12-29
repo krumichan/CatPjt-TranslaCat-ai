@@ -4,16 +4,18 @@ import logging
 from time import perf_counter_ns
 from typing import Any
 
+from app.ai.call_timing import collect_call_timing
 from app.ai.ports import TextGenerationProvider
 from app.common.collection_utils import chunk_list
 
-
 logger = logging.getLogger(__name__)
+_phase_logger = logging.getLogger(__name__ + ".phases")
 _IMAGE_TASKS = frozenset({"IMAGE_ja", "IMAGE_ko", "IMAGE_en"})
 
 
 class TranslationService:
-    # 번역 공급자·배치 최대 크기·동시 실행 한도를 구성한다. 하나의 세마포어를 단일과 배치 호출에서 공유한다.
+    # 번역 공급자·배치 최대 크기·동시 실행 한도를 구성한다.
+    # 하나의 세마포어를 단일과 배치 호출에서 공유한다.
     def __init__(
         self,
         provider: TextGenerationProvider,
@@ -34,7 +36,9 @@ class TranslationService:
             started = perf_counter_ns()
             ok = False
             try:
-                result = await self.provider.call(type_name=task, data=data, schema=schema)
+                # 공급자 호출의 내부 구간은 기존 provider_ms에 포함된다.
+                with collect_call_timing() as timing:
+                    result = await self.provider.call(type_name=task, data=data, schema=schema)
                 ok = True
                 return result
             finally:
@@ -42,11 +46,20 @@ class TranslationService:
                 finished = perf_counter_ns()
                 wait_ms = (started - queued) // 1_000_000
                 provider_ms = (finished - started) // 1_000_000
-                # INFO가 꺼진 전용 환경에서도 짧은 호출을 놓치지 않도록 이미지 계측 한 줄만 발행한다.
+                # 기존 대시보드의 집계 형식과 호출당 기록 횟수를 보존한다.
                 logger.warning(
                     "image_ai returned=%s items=%d slot_ms=%d provider_ms=%d",
                     ok, count, wait_ms, provider_ms,
                 )
+
+                # 계측 가능한 공급자에 한해 진단 값을 기록한다. 기존 집계와 필드명이 다르다.
+                if timing.elapsed or timing.sends:
+                    _phase_logger.warning(
+                        "image_phases ok=%d items=%d wait_ms=%d elapsed_ms=%d "
+                        "cooldown_us=%d pool_us=%d sdk_us=%d decode_us=%d calls=%d "
+                        "input_tokens=%d output_tokens=%d cached_tokens=%d reasoning_tokens=%d",
+                        int(ok), count, wait_ms, provider_ms, *timing.numbers(),
+                    )
 
     # 단일 요청도 배치와 같은 동시성 제한을 사용하고 실패를 호출자에게 전달한다.
     async def translate_single(self, text: str, type_name: str) -> str:
@@ -56,7 +69,8 @@ class TranslationService:
             result = await self.provider.call(type_name=type_name, data=text, schema=None)
         return self._validate_single_result(result)
 
-    # 입력을 정해진 크기로 나눠 번역한 뒤 원래 순서로 연결한다. 조각이 실패하면 남은 작업을 정리하고 예외를 전파한다.
+    # 입력을 정해진 크기로 나눠 번역한 뒤 원래 순서로 연결한다.
+    # 조각이 실패하면 남은 작업을 정리하고 예외를 전파한다.
     async def translate_batch(self, texts: list[str], type_name: str) -> list[str]:
         if not texts:
             return []
@@ -98,13 +112,15 @@ class TranslationService:
             raise
         return [item for chunk in results for item in chunk]
 
-    # 한 문장은 기존 단일 호출을 재사용하고 여러 문장은 배열로 요청한다. 입력마다 비어 있지 않은 문자열이 있어야 한다.
+    # 한 문장은 기존 단일 호출을 재사용하고 여러 문장은 배열로 요청한다.
+    # 입력마다 비어 있지 않은 문자열이 있어야 한다.
     async def _translate_chunk(self, type_name: str, chunk: list[str]) -> list[str]:
         # 기존 단일 항목 Provider 입력 형식은 보존한다.
         if len(chunk) == 1:
             return [await self.translate_single(chunk[0], type_name)]
 
-        # 다중 입력에서는 배열 응답을 지정한다. 조각별 슬롯을 확보하고 난 뒤에만 같은 배열을 전송한다.
+        # 다중 입력에서는 배열 응답을 지정한다.
+        # 조각별 슬롯을 확보하고 난 뒤에만 같은 배열을 전송한다.
         schema = {"type": "ARRAY", "items": {"type": "STRING"}}
         if type_name in _IMAGE_TASKS:
             payload = json.dumps(chunk, ensure_ascii=False, separators=(",", ":"))
