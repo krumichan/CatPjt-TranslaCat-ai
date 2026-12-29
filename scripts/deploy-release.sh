@@ -85,6 +85,51 @@ docker network inspect translacat-network >/dev/null 2>&1 || docker network crea
 # All potentially destructive steps are after a successful immutable-tag build.
 docker build --label "org.opencontainers.image.revision=$SHA" -t "$IMAGE" .
 
+# 전용 등록을 선택한 호스트만 보호 파일을 요구한다. 기존 세대가 사라지면 중단한다.
+WEBTOON_ARGS=()
+WEBTOON_ROOT=/etc/translacat-ai-webtoon
+WEBTOON_DIR="$WEBTOON_ROOT/slot"
+if [[ -e "$WEBTOON_ROOT" || -L "$WEBTOON_ROOT" ]]; then
+    [[ -d "$WEBTOON_ROOT" && ! -L "$WEBTOON_ROOT" && -x "$WEBTOON_ROOT" ]]
+    [[ "$(stat -c '%u:%g:%a' "$WEBTOON_ROOT")" == "0:$(id -g):750" ]]
+fi
+WEBTOON_PREVIOUS=""
+CURRENT_AI="$(docker container ls -a --filter "name=^/${CONTAINER}$" --no-trunc --format '{{.ID}}')"
+if [[ -n "$CURRENT_AI" ]]; then
+    [[ "$CURRENT_AI" =~ ^[0-9a-f]{64}$ ]]
+    WEBTOON_STATUS="$(docker inspect --format '{{with index .Config.Labels "io.translacat.webtoon.generation"}}{{.}}{{end}}:{{range .Config.Env}}{{if eq (index (split . "=") 0) "WEBTOON_SERVER_API_KEY"}}1{{end}}{{end}}' "$CURRENT_AI")"
+    if [[ "$WEBTOON_STATUS" != ":" ]]; then
+        [[ "$WEBTOON_STATUS" =~ ^[0-9a-f]{32}:1$ ]]
+        WEBTOON_PREVIOUS="${WEBTOON_STATUS%:1}"
+    fi
+fi
+if grep -Eiq '^[[:space:]]*WEBTOON_(SERVER_API_KEY|DEDICATED_TRANSLATION_KEY)[[:space:]]*(=|$)' "$ENV_FILE"; then
+    echo 'Unexpected webtoon credential in shared environment' >&2
+    false
+else
+    [[ $? == 1 ]]
+fi
+if [[ -e "$WEBTOON_DIR" || -L "$WEBTOON_DIR" ]]; then
+    [[ -d "$WEBTOON_DIR" && ! -L "$WEBTOON_DIR" ]]
+    # 관리자 소유의 같은 열린 파일에서 검증기 지문을 확인하고 실행한다.
+    WEBTOON_CHECK="$WEBTOON_ROOT/webtoon_registration.py"
+    [[ -f "$WEBTOON_CHECK" && ! -L "$WEBTOON_CHECK" ]]
+    exec 8< "$WEBTOON_CHECK"
+    [[ "$(stat -Lc '%u:%g:%a:%h' /proc/self/fd/8)" == "0:$(id -g):440:1" ]]
+    WEBTOON_SHA="$(sha256sum /proc/self/fd/8)"
+    [[ "${WEBTOON_SHA%% *}" == "8831b2172002cb860b475d2f4db085428ebbde97c12072a618578fb30283b85d" ]]
+    exec 9< "$WEBTOON_DIR"
+    WEBTOON_NEXT="$(python3 -IBS /proc/self/fd/8 "$WEBTOON_DIR" \
+        "${WEBTOON_PREVIOUS:--}" "$ENV_FILE")"
+    if [[ "$WEBTOON_NEXT" != "-" ]]; then
+        [[ "$WEBTOON_NEXT" =~ ^[a-f0-9]{32}$ ]]
+        WEBTOON_ARGS+=(--env-file "$WEBTOON_DIR/dedicated.env")
+        WEBTOON_ARGS+=(--label "io.translacat.webtoon.generation=$WEBTOON_NEXT")
+    fi
+else
+    [[ -z "$WEBTOON_PREVIOUS" ]]
+fi
+
 if docker container inspect "$CONTAINER" >/dev/null 2>&1; then
     PREVIOUS_RUNNING="$(docker inspect --format '{{.State.Running}}' "$CONTAINER")"
     if [ "$PREVIOUS_RUNNING" = true ]; then
@@ -102,6 +147,7 @@ REPLACEMENT_ATTEMPTED=true
 docker run -d --name "$CONTAINER" --restart unless-stopped \
     --network translacat-network --env-file "$ENV_FILE" \
     "${VOICE_ENV_ARGS[@]}" \
+    "${WEBTOON_ARGS[@]}" \
     -v translacat-ai-model-cache:/root/.cache/huggingface -p 8000:8000 "$IMAGE"
 
 actual_revision="$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$CONTAINER")"

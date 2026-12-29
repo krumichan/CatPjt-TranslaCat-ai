@@ -52,7 +52,9 @@ if name == "curl": end(0, "503" if fault in ("health", "rollback_start") else "2
 if args[:2] == ["network", "inspect"]: end(1)
 if args[:2] == ["network", "create"]: end(1 if fault == "network" else 0, "fake-network")
 if args[0] == "build": end(7 if fault == "build" else 0)
+if args[:2] == ["container", "ls"]: end(0, "a" * 64 if container in state else "")
 if args[:2] == ["container", "inspect"]: end(0 if args[-1] in state else 1)
+if args[0] == "inspect" and args[-1] == "a" * 64: end(0, ":")
 if args[0] == "inspect":
     item = state.get(args[-1])
     if item is None: end(1)
