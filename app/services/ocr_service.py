@@ -110,6 +110,18 @@ class OCRService:
                 gc.collect()
             self._ocr_cache[key] = self._create_ocr(language, version)
 
+            # 専用プロセスでのみ、Paddle の作成後に同じワーカーで補助セッションを準備する。
+            if key == ("japan", "PP-OCRv5") and settings.OCR_PRELOAD_JAPANESE_VERTICAL:
+                folder = settings.OCR_JAPANESE_VERTICAL_MODEL_DIR.strip()
+                if folder:
+                    try:
+                        from app.services.japanese_reader import JapaneseReader
+
+                        self._vertical_reader = JapaneseReader(Path(folder))
+                    except Exception:
+                        # 実際の縦列が現れたときの従来の遅延初期化を残す。
+                        logger.warning("Japanese vertical preload unavailable")
+
         return operation(self._ocr_cache[key])
 
     async def warm_up(self) -> None:

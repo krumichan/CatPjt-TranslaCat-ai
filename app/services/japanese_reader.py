@@ -41,12 +41,18 @@ class JapaneseReader:
     def __init__(self, folder: Path) -> None:
         import onnxruntime as ort
 
+        from app.core.config import settings
+
         encoder, decoder, vocabulary = _verify(folder)
         self._tokens = vocabulary.read_text(encoding="utf-8").splitlines()
         options = ort.SessionOptions()
-        options.intra_op_num_threads = 2
+        options.intra_op_num_threads = settings.OCR_JAPANESE_VERTICAL_THREADS
         options.inter_op_num_threads = 1
         options.enable_cpu_mem_arena = False
+        if options.intra_op_num_threads == 1:
+            # 単一スレッド時は他の処理を待つための空回りも無効にする。
+            options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+            options.add_session_config_entry("session.inter_op.allow_spinning", "0")
         self._encoder = ort.InferenceSession(
             str(encoder), sess_options=options, providers=["CPUExecutionProvider"]
         )

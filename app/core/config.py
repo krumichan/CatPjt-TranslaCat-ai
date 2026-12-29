@@ -225,6 +225,10 @@ class Settings(BaseSettings):
     OCR_SINGLE_MODEL: bool = False
     # 전용 OCR의 일본어 세로 열 보조 인식기에만 쓰는 로컬 모델 디렉터리다.
     OCR_JAPANESE_VERTICAL_MODEL_DIR: str = ""
+    # 전용 일본어 주 모델과 같은 작업자에서 보조 모델을 미리 준비하는 선택 설정이다.
+    OCR_PRELOAD_JAPANESE_VERTICAL: bool = False
+    # CPU 보조 판독기의 내부 스레드만 제어한다. 기존 2개가 기본값이다.
+    OCR_JAPANESE_VERTICAL_THREADS: int = Field(default=2, ge=1, le=2)
     # PP-OCRv5 검출기만 경량형으로 선택할 수 있다. 기존 언어별 인식기는 유지한다.
     OCR_V5_MOBILE_DETECTION: bool = False
     RECEIPT_VISION_DISABLE_OCR_WARMUP: bool = True
