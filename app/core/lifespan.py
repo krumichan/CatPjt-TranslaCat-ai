@@ -21,21 +21,27 @@ from app.api.internal.speech_transcription import get_speech_evidence_runtime
 from app.core.chat_auth import validate_chat_auth_configuration
 from app.core.config import settings
 from app.core.novel_auth import validate_novel_auth_configuration
+from app.core.webtoon_auth import validate_webtoon_auth_configuration
 
 
-# 앱을 열기 전에 인증 설정과 선택적으로 예열할 모델을 준비한다. 종료할 때 스트림 작업부터 정리하고 공급자 연결을 닫는다.
+# 앱을 열기 전에 인증 설정과 선택적으로 예열할 모델을 준비한다.
+# 종료할 때 스트림 작업부터 정리하고 공급자 연결을 닫는다.
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # 명시 활성화한 Chat 인증 오류는 Provider warm-up보다 먼저, 비밀값 없이 거부한다.
     validate_chat_auth_configuration(settings)
     validate_novel_auth_configuration(settings)
+    validate_webtoon_auth_configuration(settings)
 
     if settings.AI_VOICE_TRANSLATION_ENABLED and settings.AI_VOICE_WARM_UP:
         await get_voice_translation_service().warm_up()
         await get_voice_speech_evidence_guard().warm_up()
         # 외부 Voice 인식에서는 사용하지 않는 CPU 모델을 미리 적재하지 않는다.
         # 기존 파일 STT와 Speaking은 각 서비스의 기존 lazy warm-up을 유지한다.
-        if settings.AI_VOICE_STT_PROVIDER == "faster-whisper" or settings.AI_VOICE_LOCAL_TRANSLATION_ENABLED:
+        if (
+            settings.AI_VOICE_STT_PROVIDER == "faster-whisper"
+            or settings.AI_VOICE_LOCAL_TRANSLATION_ENABLED
+        ):
             await get_speech_runtime().warm_up()
 
     if settings.OCR_WARM_UP and (
