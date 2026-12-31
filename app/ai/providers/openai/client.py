@@ -4,6 +4,7 @@ import base64
 import hashlib
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from typing import Any, cast
 
 from fastapi import HTTPException
@@ -117,9 +118,11 @@ class OpenAIService:
         response_schema: dict | None,
         schema_name_value: str | None,
         strict: bool,
+        usage_recorder: Callable[[int, int], Awaitable[None]] | None = None,
+        model_override: str | None = None,
     ) -> StructuredGenerationResult:
-        """범용 모델 실행. task/prompt registry나 업무 validator를 참조하지 않는다."""
-        model = get_model_name_for_tier(tier)
+        """범용 모델을 실행한다. 요청한 경우 디코딩 전에 공급자가 확정한 사용량을 기록한다."""
+        model = model_override or get_model_name_for_tier(tier)
         text_config = build_explicit_text_config(
             schema=response_schema,
             schema_name_value=schema_name_value,
@@ -144,6 +147,14 @@ class OpenAIService:
                 store=False,
             )
             usage = getattr(response, "usage", None)
+            if usage_recorder is not None:
+                # 본문 해석 실패와 실제 과금을 구분한다. 값이 없을 때 0으로 간주하지 않는다.
+                used = getattr(usage, "input_tokens", None)
+                generated = getattr(usage, "output_tokens", None)
+                if type(used) is not int or type(generated) is not int:
+                    raise ValueError("Missing model usage")
+                await usage_recorder(used, generated)
+
             return StructuredGenerationResult(
                 data=decode_response(response, structured=response_schema is not None),
                 input_tokens=int(getattr(usage, "input_tokens", 0) or 0),

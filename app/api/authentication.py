@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 
 from app.core.chat_auth import authorize_chat_api_key
 from app.core.config import settings
+from app.core.content_auth import authorize_content
 from app.core.novel_auth import authorize_novel_api_key
 from app.core.webtoon_auth import authorize_webtoon_api_key
 from app.schemas.voice_translation import VoiceErrorCode, VoiceStage
@@ -26,6 +27,23 @@ async def check_api_key_middleware(request: Request, call_next):
     if webtoon is True:
         request.state.webtoon_authenticated = True
         return await call_next(request)
+
+    # 실행 ID가 붙은 요청과 수락 조회는 Content 전용이다. 공통 키로 우회하지 않는다.
+    content = authorize_content(
+        settings, request.method, request.url.path,
+        request.headers.getlist("X-API-KEY"), request.headers.getlist("X-Execution-Id"),
+    )
+    if content is False:
+        return JSONResponse(
+            {"detail": {"code": "MODEL_EXECUTION_UNAUTHORIZED", "retryable": False}},
+            status_code=401,
+            headers={"Cache-Control": "no-store"},
+        )
+    if content is True:
+        request.state.content_authorized = True
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     # 소설·Chat 전용 키의 명시적 거부가 있으면 다른 키 정책으로 다시 허용하지 않는다.
     provided_api_key = request.headers.get("X-API-KEY")

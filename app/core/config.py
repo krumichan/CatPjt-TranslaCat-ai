@@ -23,6 +23,11 @@ class Settings(BaseSettings):
     # Server
     SERVER_API_KEY: str = ""
 
+    # Content만 전용 자격과 영속 실행 기록을 사용한다. 기존 배포에는 등록하지 않는다.
+    AI_CONTENT_ENABLED: bool = False
+    CONTENT_SERVER_API_KEY: SecretStr = Field(default_factory=lambda: SecretStr(""), repr=False)
+    CONTENT_EXECUTION_DB: str = ""
+
     # 웹툰 OCR 발신자 전용 수신 키다. 미등록 상태로 다른 서비스를 독립 기동할 수 있다.
     WEBTOON_SERVER_API_KEY: SecretStr = Field(default_factory=lambda: SecretStr(""), repr=False)
 

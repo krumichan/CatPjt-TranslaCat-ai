@@ -17,9 +17,11 @@ from app.api.dependencies import (
     get_voice_translation_service,
     prepare_spending_analysis_provider,
 )
+from app.api.internal.content_execution import content_lifespan
 from app.api.internal.speech_transcription import get_speech_evidence_runtime
 from app.core.chat_auth import validate_chat_auth_configuration
 from app.core.config import settings
+from app.core.content_auth import validate_content_auth
 from app.core.novel_auth import validate_novel_auth_configuration
 from app.core.webtoon_auth import validate_webtoon_auth_configuration
 
@@ -31,6 +33,7 @@ async def lifespan(app: FastAPI):
     # 명시 활성화한 Chat 인증 오류는 Provider warm-up보다 먼저, 비밀값 없이 거부한다.
     validate_chat_auth_configuration(settings)
     validate_novel_auth_configuration(settings)
+    validate_content_auth(settings)
     validate_webtoon_auth_configuration(settings)
 
     if settings.AI_VOICE_TRANSLATION_ENABLED and settings.AI_VOICE_WARM_UP:
@@ -53,7 +56,8 @@ async def lifespan(app: FastAPI):
         prepare_spending_analysis_provider()
 
     try:
-        yield
+        async with content_lifespan(app):
+            yield
     # 스트림을 먼저 종료해 새 추론 없이 후속 모델과 공유 연결을 정리한다.
     finally:
         if settings.AI_VOICE_TRANSLATION_ENABLED:

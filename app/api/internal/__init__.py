@@ -16,9 +16,10 @@ if settings.AI_VOICE_TRANSLATION_ENABLED:
 
     internal_router.include_router(voice.router)
 if settings.AI_MODEL_EXECUTION_ENABLED:
-    from app.api.internal import model_execution
+    from app.api.internal import content_execution, model_execution
 
     internal_router.include_router(model_execution.router)
+    internal_router.include_router(content_execution.router)
     if settings.AI_NOVEL_ENABLED:
         from app.api.internal import model_profile_execution
 

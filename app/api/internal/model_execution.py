@@ -17,6 +17,7 @@ from app.ai.providers.openai.client import OpenAIService
 from app.ai.providers.openai.response import OpenAIProviderResponseError
 from app.ai.providers.openai.schema import OpenAISchemaConfigurationError
 from app.api.dependencies import get_model_execution_provider
+from app.api.internal.content_execution import execute_content
 from app.common.provider_failure import provider_failure_origin
 from app.common.provider_retry import retry_after_details
 from app.core.config import settings
@@ -38,12 +39,16 @@ def _execution_slot() -> asyncio.Semaphore:
     return slot
 
 
-# 입력·스키마 검증 후 범용 모델을 한 번 실행한다. 공급자 응답과 사용량을 반환하며 기술 실패를 HTTP 오류로 분류한다.
+# Content는 전용 수락 절차를 거친다. 공용 호출은 검증 후 한 번만 실행하고 사용량을 돌려준다.
 @router.post("/execute", response_model=ModelExecutionResponse)
 async def execute_model(
     request: Request,
     provider: Annotated[OpenAIService, Depends(get_model_execution_provider)],
 ) -> ModelExecutionResponse:
+    # Content 전용 경로만 발송 ID를 선점한다. 기존 소비자의 요청과 응답은 바꾸지 않는다.
+    if getattr(request.state, "content_authorized", False):
+        return await execute_content(request, provider, _execution_slot())
+
     # FastAPI의 기본 422는 입력값을 그대로 포함할 수 있으므로 이 경계에서는 고정 코드만 돌려준다.
     raw = bytearray()
     async for chunk in request.stream():
